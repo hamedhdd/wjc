@@ -3,6 +3,24 @@
 All notable changes to this project are documented here, following
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.5.1] - 2026-12-15
+
+### Added
+- Static C runtime linking (`.cargo/config.toml` with `+crt-static`) so `wjc.exe` has zero `VCRUNTIME140.dll` / Visual C++ Redistributable dependency.
+- `rust-version = "1.82"` in `Cargo.toml` (matching `Option::is_none_or`).
+- Eastern Arabic digit (`٠–٩`) conversion in `to_english_digits`.
+- `+N مورد دیگر` overflow counter in the popup event list when a day has more events than fit inside the card.
+- Explicit reporting of unreadable / non-UTF-8 override files (`hijri_months.txt` / `events.txt`) in the Reload report.
+
+### Changed
+- **Hardened `dwmapi.dll` Loading**: Replaced static `dwmapi` import with runtime `LoadLibraryExW(..., LOAD_LIBRARY_SEARCH_SYSTEM32)`.
+- **CI Security & Release Packaging**: Split `.github/workflows/release.yml` into read-only `ci` and tag-only `release` (`contents: write`), pinned all third-party actions to full commit SHAs, and packaged `hijri_months.example.txt` instead of `hijri_months.txt` so exe upgrades don't leave stale overrides.
+- Updated `data/hijri_months.txt` header instructions for `%APPDATA%\WJalaliCalendar\` and live Reload.
+
+### Fixed
+- **Tray Tooltip under `NOTIFYICON_VERSION_4`**: Added `NIF_SHOWTIP` to `NIM_ADD` and `NIM_MODIFY` flags so Windows reliably displays the tooltip.
+- **Tray Logon Retry Edge Case**: Falls back to `NIM_MODIFY` if `NIM_ADD` fails when a timed-out registration already succeeded in Explorer, allowing the retry timer to stop cleanly.
+
 ## [1.5.0] - 2026-12-15
 
 ### Added

@@ -15,8 +15,8 @@ use windows::Win32::Graphics::Gdi::{
     HDC, NONANTIALIASED_QUALITY, TRANSPARENT,
 };
 use windows::Win32::UI::Shell::{
-    Shell_NotifyIconGetRect, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD,
-    NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NOTIFYICONDATAW, NOTIFYICONIDENTIFIER,
+    Shell_NotifyIconGetRect, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP,
+    NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NOTIFYICONDATAW, NOTIFYICONIDENTIFIER,
     NOTIFYICON_VERSION_4,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -110,9 +110,18 @@ impl TrayIcon {
         let hicon = self.generate_icon(date_info, is_light, high_contrast, dim);
 
         let tooltip = format_tooltip(date_info);
-        let mut nid = self.build_nid(hicon, &tooltip, NIF_ICON | NIF_MESSAGE | NIF_TIP);
+        let mut nid = self.build_nid(
+            hicon,
+            &tooltip,
+            NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP,
+        );
 
-        let added = unsafe { Shell_NotifyIconW(NIM_ADD, &nid).as_bool() };
+        let mut added = unsafe { Shell_NotifyIconW(NIM_ADD, &nid).as_bool() };
+        if !added {
+            // If an earlier NIM_ADD timed out at logon but Explorer still registered it,
+            // NIM_MODIFY succeeds where a second NIM_ADD would keep failing.
+            added = unsafe { Shell_NotifyIconW(NIM_MODIFY, &nid).as_bool() };
+        }
         if !added {
             unsafe {
                 let _ = DestroyIcon(hicon);
@@ -160,7 +169,7 @@ impl TrayIcon {
 
         let new_icon = self.generate_icon(date_info, is_light, high_contrast, dim);
         let tooltip = format_tooltip(date_info);
-        let nid = self.build_nid(new_icon, &tooltip, NIF_ICON | NIF_TIP);
+        let nid = self.build_nid(new_icon, &tooltip, NIF_ICON | NIF_TIP | NIF_SHOWTIP);
 
         let ok = unsafe { Shell_NotifyIconW(NIM_MODIFY, &nid).as_bool() };
         if !ok {

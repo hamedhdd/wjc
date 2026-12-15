@@ -7,8 +7,9 @@
 # here fall back to an astronomical crescent-sighting estimate, which can be
 # off by one day.
 #
-# To correct or extend the calendar without recompiling, put a file named
-# hijri_months.txt next to wjc.exe using the same format, then restart the app.
+# To correct or extend the calendar without recompiling, save a UTF-8 file
+# named hijri_months.txt next to wjc.exe or in %APPDATA%\WJalaliCalendar\
+# using the same format, then choose "Reload Holidays" from the tray menu.
 # Entries in that file override the ones below.
 #
 # Sources: Iran's official calendars for 1403-1406 (University of Tehran

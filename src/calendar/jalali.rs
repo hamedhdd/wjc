@@ -120,21 +120,21 @@ pub fn to_persian_digits<S: AsRef<str>>(s: S) -> String {
         .collect()
 }
 
-/// Converts Persian digits to English digits
+/// Converts Persian (۰–۹) and Eastern Arabic (٠–٩) digits to ASCII digits
 pub fn to_english_digits<S: AsRef<str>>(s: S) -> String {
     s.as_ref()
         .chars()
         .map(|c| match c {
-            '۰' => '0',
-            '۱' => '1',
-            '۲' => '2',
-            '۳' => '3',
-            '۴' => '4',
-            '۵' => '5',
-            '۶' => '6',
-            '۷' => '7',
-            '۸' => '8',
-            '۹' => '9',
+            '۰' | '٠' => '0',
+            '۱' | '١' => '1',
+            '۲' | '٢' => '2',
+            '۳' | '٣' => '3',
+            '۴' | '٤' => '4',
+            '۵' | '٥' => '5',
+            '۶' | '٦' => '6',
+            '۷' | '٧' => '7',
+            '۸' | '٨' => '8',
+            '۹' | '٩' => '9',
             other => other,
         })
         .collect()
@@ -536,5 +536,6 @@ mod tests {
         assert_eq!(to_persian_digits("25/5"), "۲۵/۵");
         assert_eq!(to_persian_digits("1405"), "۱۴۰۵");
         assert_eq!(to_english_digits("۲۵/۵"), "25/5");
+        assert_eq!(to_english_digits("١٤٠٥/٠٩/٢٥"), "1405/09/25");
     }
 }

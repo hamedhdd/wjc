@@ -450,7 +450,8 @@ unsafe fn paint_day_details(
         draw_text(hdc, msg, &ev_rect, color, DT_RIGHT | DT_TOP | DT_WORDBREAK);
     } else {
         let row_gap = scale_for_dpi(4, dpi);
-        for ev in &events {
+        let more_h = measure_rtl_wrapped_height(hdc, "+۹۹ مورد دیگر", avail_width);
+        for (idx, ev) in events.iter().enumerate() {
             let prefix = if ev.is_holiday {
                 "تعطیل رسمی: "
             } else {
@@ -463,7 +464,34 @@ unsafe fn paint_day_details(
             };
             let ev_str = format!("{prefix}{}", ev.title);
             let measured_h = measure_rtl_wrapped_height(hdc, &ev_str, avail_width);
-            if line_y + measured_h > remaining_bottom {
+            let remaining_after = events.len() - idx - 1;
+            let reserve = if remaining_after > 0 {
+                row_gap + more_h
+            } else {
+                0
+            };
+
+            if line_y + measured_h + reserve > remaining_bottom {
+                let remaining_count = events.len() - idx;
+                if line_y + more_h <= remaining_bottom {
+                    let more_str = format!(
+                        "+{} مورد دیگر",
+                        to_persian_digits(remaining_count.to_string())
+                    );
+                    let more_rect = RECT {
+                        left: card.left + pad,
+                        top: line_y,
+                        right: card.right - pad,
+                        bottom: line_y + more_h,
+                    };
+                    draw_text(
+                        hdc,
+                        &more_str,
+                        &more_rect,
+                        t.text_muted,
+                        DT_RIGHT | DT_TOP | DT_WORDBREAK,
+                    );
+                }
                 break;
             }
             let ev_rect = RECT {

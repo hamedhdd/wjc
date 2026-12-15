@@ -40,6 +40,7 @@ const MAX_TABLE_DEVIATION_DAYS: i64 = 3;
 #[derive(Debug, Clone, Default)]
 pub struct HijriReloadSummary {
     pub override_files: Vec<PathBuf>,
+    pub unreadable_files: Vec<PathBuf>,
     pub override_entries_parsed: usize,
     pub skipped_lines: usize,
     pub rejected_entries: usize,
@@ -167,6 +168,7 @@ pub fn reload_iran_hijri() -> HijriReloadSummary {
     }
     HijriReloadSummary {
         override_files: report.override_files,
+        unreadable_files: report.unreadable_files,
         override_entries_parsed: report.override_entries_parsed,
         skipped_lines: report.skipped_lines,
         rejected_entries,

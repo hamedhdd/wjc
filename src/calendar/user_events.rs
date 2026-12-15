@@ -8,7 +8,7 @@
 use std::path::PathBuf;
 use std::sync::{OnceLock, RwLock};
 
-use super::hijri_source::candidate_override_paths;
+use super::hijri_source::{candidate_override_paths, read_utf8_if_present, Utf8FileRead};
 use super::jalali::{to_english_digits, JalaliDate};
 
 pub const USER_EVENTS_FILE_NAME: &str = "events.txt";
@@ -24,6 +24,7 @@ pub struct UserEvent {
 #[derive(Debug, Clone, Default)]
 pub struct UserEventsLoadReport {
     pub files: Vec<PathBuf>,
+    pub unreadable_files: Vec<PathBuf>,
     pub loaded: usize,
     pub skipped: usize,
 }
@@ -90,12 +91,16 @@ fn load_from_disk() -> (Vec<UserEvent>, UserEventsLoadReport) {
     let mut all = Vec::new();
     let mut report = UserEventsLoadReport::default();
     for path in candidate_override_paths(USER_EVENTS_FILE_NAME) {
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            let (parsed, skipped) = parse_user_events(&text);
-            report.loaded += parsed.len();
-            report.skipped += skipped;
-            report.files.push(path);
-            all.extend(parsed);
+        match read_utf8_if_present(&path) {
+            Utf8FileRead::Missing => {}
+            Utf8FileRead::Unreadable => report.unreadable_files.push(path),
+            Utf8FileRead::Ok(text) => {
+                let (parsed, skipped) = parse_user_events(&text);
+                report.loaded += parsed.len();
+                report.skipped += skipped;
+                report.files.push(path);
+                all.extend(parsed);
+            }
         }
     }
     (all, report)

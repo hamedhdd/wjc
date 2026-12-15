@@ -345,7 +345,7 @@ unsafe fn handle_menu_command(hwnd: HWND, hwnd_calendar: HWND, cmd: u32) {
             });
             refresh_calendar_data(hwnd_calendar);
 
-            let msg = format!(
+            let mut msg = format!(
                 "فایل‌های ماه قمری یافت‌شده: {}\n\
                  موارد معتبر بارگذاری‌شده: {}\n\
                  خطوط نامعتبر نادیده‌گرفته‌شده: {}\n\
@@ -360,6 +360,14 @@ unsafe fn handle_menu_command(hwnd: HWND, hwnd_calendar: HWND, cmd: u32) {
                 to_persian_digits(evs.loaded.to_string()),
                 to_persian_digits(evs.skipped.to_string()),
             );
+            let mut unreadable = hijri.unreadable_files;
+            unreadable.extend(evs.unreadable_files);
+            if !unreadable.is_empty() {
+                msg.push_str("\n\nفایل‌های غیرقابل خواندن (لطفاً با فرمت UTF-8 ذخیره کنید):");
+                for p in unreadable {
+                    msg.push_str(&format!("\n\u{202A}{}\u{202C}", p.display()));
+                }
+            }
             show_rtl_msgbox(hwnd, w!("نتیجه بارگذاری مجدد"), &msg, false);
         }
         IDM_AUTOSTART => {

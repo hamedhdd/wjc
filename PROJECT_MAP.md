@@ -2,14 +2,16 @@
 
 - **GitHub Repository**: [https://github.com/hamedhdd/wjc](https://github.com/hamedhdd/wjc)
 - **Active Branch**: `main`
-- **Version**: `1.5.0`
+- **Version**: `1.5.1`
+- **MSRV**: `Rust 1.82`
 - **License**: `MIT`
 
 ## 1. Directory Tree & Component Index
 
 ```
 wjc/
-├── Cargo.toml               # Package manifest (v1.5.0), Win32 features, release profile
+├── .cargo/config.toml       # Static CRT (+crt-static) for zero VCRUNTIME140.dll dependency
+├── Cargo.toml               # Package manifest (v1.5.1, MSRV 1.82), Win32 features, release profile
 ├── LICENSE                  # MIT License
 ├── app.manifest             # Windows Application Manifest (PerMonitorV2 DPI, Common Controls v6)
 ├── app.ico                  # Embedded application icon resource
@@ -50,7 +52,7 @@ wjc/
         ├── autostart.rs     # Registry Run key management with exe path verification
         ├── clipboard.rs     # Win32 UTF-16 clipboard copy helper
         ├── dpi.rs           # GetDpiForWindow / GetDpiForSystem / GetSystemMetricsForDpi helpers
-        ├── dwm.rs           # Static DwmSetWindowAttribute Windows 11 rounded corners
+        ├── dwm.rs           # Safe runtime dwmapi.dll loading (LOAD_LIBRARY_SEARCH_SYSTEM32)
         ├── panic_log.rs     # Panic hook logging to `%LOCALAPPDATA%\WJalaliCalendar\panic.log`
         ├── settings.rs      # Persisted ThemePreference & TrayIconStyle (HKCU\Software\WJalaliCalendar)
         ├── theme_detect.rs  # Windows taskbar & app theme registry readers
