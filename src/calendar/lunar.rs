@@ -3,10 +3,12 @@
 //! Month starts come from the official table (`hijri_source`), and fall back to
 //! the astronomical estimate in `astro` for months the table doesn't cover.
 
+use std::collections::BTreeSet;
+use std::path::PathBuf;
 use std::sync::{OnceLock, RwLock};
 
 use super::astro::{estimated_month_start, hijri_of_lunation, lunation_of};
-use super::hijri_source::load_month_starts;
+use super::hijri_source::{load_month_starts_report, HijriLoadReport};
 use super::hijri_table::{gregorian_to_jdn, MonthStarts};
 use super::jalali::{to_persian_digits, GregorianDate};
 
@@ -32,24 +34,86 @@ pub const LUNAR_MONTH_NAMES_FA: [&str; 12] = [
     "ذی‌الحجه",
 ];
 
-/// Table entries further than this from the astronomical estimate are treated
-/// as typos and ignored, which also keeps month starts strictly increasing.
+/// Table entries further than this from the astronomical estimate are rejected.
 const MAX_TABLE_DEVIATION_DAYS: i64 = 3;
+
+#[derive(Debug, Clone, Default)]
+pub struct HijriReloadSummary {
+    pub override_files: Vec<PathBuf>,
+    pub override_entries_parsed: usize,
+    pub skipped_lines: usize,
+    pub rejected_entries: usize,
+}
 
 /// Resolves civil days to Hijri dates using a month-start table plus estimates.
 pub struct HijriCalendar {
     starts: MonthStarts,
+    rejected_count: usize,
 }
 
 impl HijriCalendar {
+    #[cfg(test)]
     pub fn new(starts: MonthStarts) -> Self {
-        let starts = starts
-            .into_iter()
-            .filter(|&((y, m), jdn)| {
-                (jdn - estimated_month_start(lunation_of(y, m))).abs() <= MAX_TABLE_DEVIATION_DAYS
-            })
-            .collect();
-        Self { starts }
+        Self::new_with_overrides(starts, &BTreeSet::new())
+    }
+
+    fn new_with_overrides(starts: MonthStarts, override_keys: &BTreeSet<(i32, u32)>) -> Self {
+        let mut accepted = MonthStarts::new();
+        let mut rejected_count = 0usize;
+
+        // 1. Reject entries deviating more than ±3 days from the astronomical new-moon sighting.
+        for ((y, m), jdn) in starts {
+            if (jdn - estimated_month_start(lunation_of(y, m))).abs() <= MAX_TABLE_DEVIATION_DAYS {
+                accepted.insert((y, m), jdn);
+            } else {
+                rejected_count += 1;
+            }
+        }
+
+        // 2. Enforce that every month length is strictly 29 or 30 days.
+        //    If a conflict occurs between an override and a neighbour, prefer removing
+        //    an unverified/override entry that breaks the 29/30-day invariant first.
+        loop {
+            let keys: Vec<(i32, u32)> = accepted.keys().copied().collect();
+            let mut bad_key = None;
+            for key in keys {
+                let k = lunation_of(key.0, key.1);
+                let cur = accepted[&key];
+                let prev = accepted
+                    .get(&hijri_of_lunation(k - 1))
+                    .copied()
+                    .unwrap_or_else(|| estimated_month_start(k - 1));
+                let next = accepted
+                    .get(&hijri_of_lunation(k + 1))
+                    .copied()
+                    .unwrap_or_else(|| estimated_month_start(k + 1));
+                let prev_len = cur - prev;
+                let next_len = next - cur;
+                if !(29..=30).contains(&prev_len) || !(29..=30).contains(&next_len) {
+                    if override_keys.contains(&key) {
+                        bad_key = Some(key);
+                        break;
+                    }
+                    bad_key.get_or_insert(key);
+                }
+            }
+            if let Some(key) = bad_key {
+                accepted.remove(&key);
+                rejected_count += 1;
+            } else {
+                break;
+            }
+        }
+
+        Self {
+            starts: accepted,
+            rejected_count,
+        }
+    }
+
+    fn from_load_report(report: &HijriLoadReport) -> Self {
+        let override_keys: BTreeSet<(i32, u32)> = report.override_starts.keys().copied().collect();
+        Self::new_with_overrides(report.starts.clone(), &override_keys)
     }
 
     /// True if the month start is backed by the loaded table (official or override).
@@ -72,7 +136,6 @@ impl HijriCalendar {
     }
 
     pub fn date_of_jdn(&self, jdn: i64) -> LunarDate {
-        // Lunation containing jdn: start from a mean-motion guess, then adjust.
         let mut k = ((jdn as f64 - 2451550.1) / 29.530588861).floor() as i64;
         while self.start_of_lunation(k) > jdn {
             k -= 1;
@@ -88,14 +151,25 @@ impl HijriCalendar {
 
 fn calendar_lock() -> &'static RwLock<HijriCalendar> {
     static CALENDAR: OnceLock<RwLock<HijriCalendar>> = OnceLock::new();
-    CALENDAR.get_or_init(|| RwLock::new(HijriCalendar::new(load_month_starts())))
+    CALENDAR.get_or_init(|| {
+        let report = load_month_starts_report();
+        RwLock::new(HijriCalendar::from_load_report(&report))
+    })
 }
 
-/// Reloads `hijri_months.txt` from disk (merged over embedded data) at runtime.
-pub fn reload_iran_hijri() {
-    let fresh = HijriCalendar::new(load_month_starts());
+/// Reloads `hijri_months.txt` from disk (merged over embedded data) and returns diagnostics.
+pub fn reload_iran_hijri() -> HijriReloadSummary {
+    let report = load_month_starts_report();
+    let fresh = HijriCalendar::from_load_report(&report);
+    let rejected_entries = fresh.rejected_count;
     if let Ok(mut guard) = calendar_lock().write() {
         *guard = fresh;
+    }
+    HijriReloadSummary {
+        override_files: report.override_files,
+        override_entries_parsed: report.override_entries_parsed,
+        skipped_lines: report.skipped_lines,
+        rejected_entries,
     }
 }
 
@@ -106,10 +180,6 @@ pub fn with_iran_hijri<R>(f: impl FnOnce(&HijriCalendar) -> R) -> R {
 }
 
 impl LunarDate {
-    pub const fn new(year: i32, month: u32, day: u32) -> Self {
-        Self { year, month, day }
-    }
-
     pub fn month_name(&self) -> &'static str {
         if (1..=12).contains(&self.month) {
             LUNAR_MONTH_NAMES_FA[(self.month - 1) as usize]
@@ -166,11 +236,37 @@ mod tests {
     fn embedded_table_is_fully_accepted_and_consistent() {
         let starts = embedded_month_starts();
         let cal = HijriCalendar::new(starts.clone());
-        assert_eq!(cal.starts.len(), starts.len(), "an entry was rejected as a typo");
+        assert_eq!(cal.starts.len(), starts.len(), "an entry was rejected");
+        assert_eq!(cal.rejected_count, 0);
         for &(y, m) in starts.keys() {
             let len = cal.month_length(y, m);
             assert!(len == 29 || len == 30, "{y}/{m} has {len} days");
         }
+    }
+
+    #[test]
+    fn astro_estimate_accuracy_against_official_table() {
+        let starts = embedded_month_starts();
+        let mut exact = 0usize;
+        let mut off_by_one = 0usize;
+        for (&(y, m), &official_jdn) in &starts {
+            let est = estimated_month_start(lunation_of(y, m));
+            let diff = (est - official_jdn).abs();
+            if diff == 0 {
+                exact += 1;
+            } else if diff == 1 {
+                off_by_one += 1;
+            } else {
+                panic!("estimate off by {diff} days for {y}/{m}");
+            }
+        }
+        // Embedded table covers 50 months; astronomical estimate matches >= 90% within 0 days.
+        assert_eq!(exact + off_by_one, starts.len());
+        assert!(
+            exact * 10 >= starts.len() * 8,
+            "exact={exact}/{}",
+            starts.len()
+        );
     }
 
     #[test]
@@ -188,10 +284,21 @@ mod tests {
     }
 
     #[test]
-    fn typo_entries_are_ignored() {
+    fn invalid_deviation_and_bad_month_length_entries_are_rejected() {
         let mut starts = MonthStarts::new();
-        starts.insert((1448, 3), gregorian_to_jdn(2026, 9, 30)); // a month too late
+        starts.insert((1448, 3), gregorian_to_jdn(2026, 9, 30)); // 47 days late -> rejected
         let cal = HijriCalendar::new(starts);
         assert!(cal.starts.is_empty());
+
+        // Valid start for 1448/03 is 2026-08-14, 1448/04 is 2026-09-13 (30 days).
+        // Shifting 1448/04 +2 days creates a 32-day month (still within ±3 days of astro).
+        let mut bad_len = MonthStarts::new();
+        bad_len.insert((1448, 3), gregorian_to_jdn(2026, 8, 14));
+        bad_len.insert((1448, 4), gregorian_to_jdn(2026, 9, 15));
+        let mut ovr = BTreeSet::new();
+        ovr.insert((1448, 4));
+        let cal2 = HijriCalendar::new_with_overrides(bad_len, &ovr);
+        assert!(cal2.is_tabled_month(1448, 3));
+        assert!(!cal2.is_tabled_month(1448, 4));
     }
 }

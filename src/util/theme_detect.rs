@@ -2,8 +2,8 @@
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
-    REG_DWORD, REG_VALUE_TYPE,
+    RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, REG_DWORD,
+    REG_VALUE_TYPE,
 };
 
 fn read_personalize_dword(value_name: PCWSTR) -> Option<u32> {

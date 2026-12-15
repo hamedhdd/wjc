@@ -3,6 +3,32 @@
 All notable changes to this project are documented here, following
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.5.0] - 2026-12-15
+
+### Added
+- **MIT License** (`LICENSE`) and **GitHub Actions CI/Release workflow** (`.github/workflows/release.yml` running `fmt`, `clippy`, `test`, `build --release`, and publishing tagged archives + SHA-256).
+- **Personal Events (`events.txt`)**: Support for annual (`MM/DD`) and dated (`YYYY/MM/DD`) user reminders/birthdays in `<exe_dir>` or `%APPDATA%\WJalaliCalendar\`, with Persian/English digits.
+- **Interactive Date Input in Converter View**: Type Jalali or Gregorian dates directly (e.g. `۱۴۰۵/۱۲/۲۹` or `2027-03-20`) to jump and convert immediately.
+- **Windows High Contrast Accessibility Theme**: Automatically adapts both the popup (`GetSysColor` palette) and tray icon when Windows High Contrast mode is enabled.
+- **Popup Theme Submenu & Smart Toggle**: Added explicit `Auto / Dark / Light` submenu in tray menu; header Sun/Moon button returns to `Auto` when toggled back to match the OS theme.
+- **Panic Hook Logging**: Unhandled panics in GUI mode log details + timestamps to `%LOCALAPPDATA%\WJalaliCalendar\panic.log`.
+- **Comprehensive Tests & Preview Assets**: Added 1300–1500 day-by-day Jalali round-trip test, multi-DPI grid cell center hit-test check, astronomical accuracy test against official 1403–1406 data, Persian digit & 29/30-day Hijri validation tests, and `docs/screenshots/preview.png`.
+
+### Changed
+- **Lock-Free Per-Window State (`GWLP_USERDATA` + `RefCell`)**: Removed `static Mutex` locks and `unsafe impl Send/Sync` from UI code; tray menu copies needed config and drops borrows before `TrackPopupMenu`.
+- **True RTL Persian Rendering**: Added `DT_RTLREADING` across GDI text drawing, `DT_CALCRECT` measurement for wrapped event titles, `GregorianDate::format_long_fa()` in Persian date lines, and `U+202B…U+202C` / `U+202A…U+202C` bidi isolation in Win32 menus, tooltips, and message boxes.
+- **NOTIFYICON_VERSION_4 & Tray-Anchored Popup**: Anchors popup directly to the tray icon via `Shell_NotifyIconGetRect` + `CalculatePopupWindowPosition`, uses `GetSystemMetricsForDpi` for sharp DPI-scaled tray icons, and supports keyboard selection (`NIN_SELECT` / `NIN_KEYSELECT` / `WM_CONTEXTMENU`).
+- **Hijri Override Hardening**: Supports Persian/Arabic digits, enforces 29/30-day month lengths alongside ±3-day astronomical bounds, checks `%APPDATA%\WJalaliCalendar\hijri_months.txt` as well as `<exe_dir>`, and displays detailed load diagnostics on Reload.
+- **Static `dwmapi` Linking & `winresource`**: Replaced `LoadLibraryW("dwmapi.dll")` with static `Win32_Graphics_Dwm` linking, replaced unmaintained `winres` with `winresource`, and made resource compilation failures hard build errors.
+- **Removed `#![allow(dead_code)]`** across the codebase and synced version `1.5.0` across `Cargo.toml`, `app.manifest`, and About dialog.
+
+### Fixed
+- **Menu Freeze Deadlock**: Leaving the tray menu open for 30s no longer deadlocks `TIMER_DATE_CHECK` on `GLOBAL_TRAY`.
+- **Solar Observances**: Corrected Attar Day to 25 Farvardin (was 18) and Saadi Day to 1 Ordibehesht (was 25 Farvardin).
+- **Multi-User & Second-Instance Focus**: Changed mutex namespace from `Global\` to `Local\`, and added `AllowSetForegroundWindow(pid)` before waking an existing instance so the popup opens focused.
+- **Tray Logon Resilience & Autostart Check**: Retries `NIM_ADD` every 2s until Explorer is ready, checks `set_autostart` return value before showing success, and sorts holidays ahead of cultural events in tray tooltips.
+- **Interaction Polish**: Accumulated touchpad `WM_MOUSEWHEEL` deltas to ±120 per month, updated open popups at midnight rollover, and removed double-click toggle flicker (`WM_LBUTTONDBLCLK`).
+
 ## [1.4.0] - 2026-11-25
 
 ### Added

@@ -1,34 +1,37 @@
 //! Dynamic System Tray Icon Generation and Notification Area Management
 //!
-//! Renders pixel-exact icons at the native `SM_CXSMICON` resolution with proper
-//! 32-bit premultiplied alpha, a genuine 1-bit monochrome mask, high-contrast
-//! palettes for both Windows Dark and Light taskbars, and selectable styles.
+//! Renders pixel-exact icons at native `GetSystemMetricsForDpi(SM_CXSMICON, dpi)`
+//! with 32-bit premultiplied alpha, 1-bit monochrome mask, high-contrast palettes,
+//! NOTIFYICON_VERSION_4 keyboard+mouse support, and RTL-isolated menus/tooltips.
 
 use std::mem::zeroed;
 use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT, SIZE};
 use windows::Win32::Graphics::Gdi::{
     CreateBitmap, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreateSolidBrush, DeleteDC,
-    DeleteObject, DrawTextW, FillRect, FrameRect, GdiFlush, GetDC, GetTextExtentPoint32W,
-    ReleaseDC, SelectObject, SetBkMode, SetTextColor, ANTIALIASED_QUALITY, BITMAPINFO,
-    BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, DT_CENTER, DT_NOCLIP, DT_SINGLELINE, DT_VCENTER,
-    FW_BOLD, HDC, NONANTIALIASED_QUALITY, TRANSPARENT,
+    DeleteObject, DrawTextW, FillRect, FrameRect, GdiFlush, GetDC, GetSysColor,
+    GetTextExtentPoint32W, ReleaseDC, SelectObject, SetBkMode, SetTextColor, ANTIALIASED_QUALITY,
+    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOW,
+    COLOR_WINDOWTEXT, DIB_RGB_COLORS, DT_CENTER, DT_NOCLIP, DT_SINGLELINE, DT_VCENTER, FW_BOLD,
+    HDC, NONANTIALIASED_QUALITY, TRANSPARENT,
 };
 use windows::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-    NOTIFYICONDATAW,
+    Shell_NotifyIconGetRect, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD,
+    NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NOTIFYICONDATAW, NOTIFYICONIDENTIFIER,
+    NOTIFYICON_VERSION_4,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateIconIndirect, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos, GetSystemMetrics,
-    InsertMenuItemW, SetForegroundWindow, TrackPopupMenu, HICON, HMENU, ICONINFO, MENUITEMINFOW,
-    MFS_CHECKED, MFS_DEFAULT, MFS_UNCHECKED, MFT_SEPARATOR, MIIM_FTYPE, MIIM_ID, MIIM_STATE,
-    MIIM_STRING, MIIM_SUBMENU, SM_CXSMICON, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON,
+    CreateIconIndirect, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos, InsertMenuItemW,
+    SetForegroundWindow, SetWindowPos, TrackPopupMenu, HICON, HMENU, HWND_TOPMOST, ICONINFO,
+    MENUITEMINFOW, MFS_CHECKED, MFS_DEFAULT, MFS_UNCHECKED, MFT_SEPARATOR, MIIM_FTYPE, MIIM_ID,
+    MIIM_STATE, MIIM_STRING, MIIM_SUBMENU, SM_CXSMICON, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON,
 };
 
 use crate::calendar::{get_events_for_date, is_official_holiday, to_persian_digits, FullDateInfo};
-use crate::ui::theme::rgb;
+use crate::ui::theme::{is_windows_high_contrast, rgb};
 use crate::util::autostart::is_autostart_enabled;
-use crate::util::settings::{load_tray_style, save_tray_style, TrayIconStyle};
+use crate::util::dpi::{get_dpi_for_window_or_system, get_system_dpi, get_system_metrics_for_dpi};
+use crate::util::settings::{load_tray_style, save_tray_style, ThemePreference, TrayIconStyle};
 use crate::util::theme_detect::is_windows_system_light_theme;
 
 pub const WM_TRAYICON: u32 = 0x8000 + 101; // WM_APP + 101
@@ -43,18 +46,21 @@ pub const IDM_STYLE_AUTO: u32 = 1010;
 pub const IDM_STYLE_MONTH_DAY: u32 = 1011;
 pub const IDM_STYLE_NUMERIC: u32 = 1012;
 pub const IDM_RELOAD_HOLIDAYS: u32 = 1015;
+pub const IDM_THEME_AUTO: u32 = 1020;
+pub const IDM_THEME_DARK: u32 = 1021;
+pub const IDM_THEME_LIGHT: u32 = 1022;
 
 pub struct TrayIcon {
     hwnd: HWND,
     current_hicon: Option<HICON>,
     last_date_key: Option<String>,
     last_light_theme: bool,
+    last_high_contrast: bool,
     last_icon_dim: i32,
     style: TrayIconStyle,
+    is_added: bool,
+    v4_enabled: bool,
 }
-
-unsafe impl Send for TrayIcon {}
-unsafe impl Sync for TrayIcon {}
 
 impl TrayIcon {
     pub fn new(hwnd: HWND) -> Self {
@@ -63,9 +69,20 @@ impl TrayIcon {
             current_hicon: None,
             last_date_key: None,
             last_light_theme: false,
+            last_high_contrast: false,
             last_icon_dim: 0,
             style: load_tray_style(),
+            is_added: false,
+            v4_enabled: false,
         }
+    }
+
+    pub fn style(&self) -> TrayIconStyle {
+        self.style
+    }
+
+    pub fn is_v4_enabled(&self) -> bool {
+        self.v4_enabled
     }
 
     pub fn set_style(&mut self, style: TrayIconStyle, date_info: &FullDateInfo) {
@@ -74,55 +91,88 @@ impl TrayIcon {
         self.update(date_info, true);
     }
 
-    /// Initializes tray icon into notification area.
-    pub fn init(&mut self, date_info: &FullDateInfo) {
-        self.add_or_readd(date_info);
+    /// Attempts to add the tray icon; returns true if the shell accepted it.
+    pub fn init(&mut self, date_info: &FullDateInfo) -> bool {
+        self.add_or_readd(date_info)
     }
 
     /// Re-registers the tray icon after `explorer.exe` restarts (`TaskbarCreated`).
-    pub fn readd(&mut self, date_info: &FullDateInfo) {
-        self.add_or_readd(date_info);
+    pub fn readd(&mut self, date_info: &FullDateInfo) -> bool {
+        self.is_added = false;
+        self.v4_enabled = false;
+        self.add_or_readd(date_info)
     }
 
-    fn add_or_readd(&mut self, date_info: &FullDateInfo) {
+    fn add_or_readd(&mut self, date_info: &FullDateInfo) -> bool {
         let is_light = is_windows_system_light_theme();
-        let dim = current_tray_icon_dim();
-        let hicon = self.generate_icon(date_info, is_light, dim);
+        let high_contrast = is_windows_high_contrast();
+        let dim = self.tray_icon_dim();
+        let hicon = self.generate_icon(date_info, is_light, high_contrast, dim);
 
-        let tooltip = self.format_tooltip(date_info);
-        let nid = self.build_nid(hicon, &tooltip, NIF_ICON | NIF_MESSAGE | NIF_TIP);
+        let tooltip = format_tooltip(date_info);
+        let mut nid = self.build_nid(hicon, &tooltip, NIF_ICON | NIF_MESSAGE | NIF_TIP);
+
+        let added = unsafe { Shell_NotifyIconW(NIM_ADD, &nid).as_bool() };
+        if !added {
+            unsafe {
+                let _ = DestroyIcon(hicon);
+            }
+            self.is_added = false;
+            return false;
+        }
+
+        nid.Anonymous.uVersion = NOTIFYICON_VERSION_4;
+        self.v4_enabled = unsafe { Shell_NotifyIconW(NIM_SETVERSION, &nid).as_bool() };
 
         unsafe {
-            let _ = Shell_NotifyIconW(NIM_ADD, &nid);
             if let Some(old_icon) = self.current_hicon.replace(hicon) {
                 let _ = DestroyIcon(old_icon);
             }
         }
 
+        self.is_added = true;
         self.last_date_key = Some(date_info.jalali.format_tray_short());
         self.last_light_theme = is_light;
+        self.last_high_contrast = high_contrast;
         self.last_icon_dim = dim;
+        true
     }
 
-    /// Updates tray icon if date, taskbar theme, icon DPI, or style changed (or forced).
+    /// Updates tray icon if date, taskbar theme, high-contrast, icon DPI, or style changed.
     pub fn update(&mut self, date_info: &FullDateInfo, force: bool) {
+        if !self.is_added {
+            let _ = self.add_or_readd(date_info);
+            return;
+        }
+
         let key = date_info.jalali.format_tray_short();
         let is_light = is_windows_system_light_theme();
-        let dim = current_tray_icon_dim();
+        let high_contrast = is_windows_high_contrast();
+        let dim = self.tray_icon_dim();
 
         let unchanged = self.last_date_key.as_ref() == Some(&key)
             && self.last_light_theme == is_light
+            && self.last_high_contrast == high_contrast
             && self.last_icon_dim == dim;
         if !force && unchanged {
             return;
         }
 
-        let new_icon = self.generate_icon(date_info, is_light, dim);
-        let tooltip = self.format_tooltip(date_info);
+        let new_icon = self.generate_icon(date_info, is_light, high_contrast, dim);
+        let tooltip = format_tooltip(date_info);
         let nid = self.build_nid(new_icon, &tooltip, NIF_ICON | NIF_TIP);
 
+        let ok = unsafe { Shell_NotifyIconW(NIM_MODIFY, &nid).as_bool() };
+        if !ok {
+            unsafe {
+                let _ = DestroyIcon(new_icon);
+            }
+            // Icon may have been dropped by shell; retry NIM_ADD on next tick or now
+            self.is_added = false;
+            return;
+        }
+
         unsafe {
-            let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
             if let Some(old_icon) = self.current_hicon.replace(new_icon) {
                 let _ = DestroyIcon(old_icon);
             }
@@ -130,21 +180,52 @@ impl TrayIcon {
 
         self.last_date_key = Some(key);
         self.last_light_theme = is_light;
+        self.last_high_contrast = high_contrast;
         self.last_icon_dim = dim;
     }
 
     pub fn remove(&mut self) {
-        let mut nid: NOTIFYICONDATAW = unsafe { zeroed() };
-        nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
-        nid.hWnd = self.hwnd;
-        nid.uID = 1;
-
+        if self.is_added {
+            let mut nid: NOTIFYICONDATAW = unsafe { zeroed() };
+            nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+            nid.hWnd = self.hwnd;
+            nid.uID = 1;
+            unsafe {
+                let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+            }
+            self.is_added = false;
+        }
         unsafe {
-            let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
             if let Some(icon) = self.current_hicon.take() {
                 let _ = DestroyIcon(icon);
             }
         }
+    }
+
+    fn tray_icon_dim(&self) -> i32 {
+        let dpi = unsafe {
+            let nii = NOTIFYICONIDENTIFIER {
+                cbSize: std::mem::size_of::<NOTIFYICONIDENTIFIER>() as u32,
+                hWnd: self.hwnd,
+                uID: 1,
+                guidItem: zeroed(),
+            };
+            if let Ok(ir) = Shell_NotifyIconGetRect(&nii) {
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    HWND_TOPMOST,
+                    ir.left,
+                    ir.top,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER,
+                );
+                get_dpi_for_window_or_system(self.hwnd)
+            } else {
+                get_system_dpi()
+            }
+        };
+        get_system_metrics_for_dpi(SM_CXSMICON, dpi).clamp(16, 64)
     }
 
     fn build_nid(
@@ -161,14 +242,21 @@ impl TrayIcon {
         nid.uCallbackMessage = WM_TRAYICON;
         nid.hIcon = hicon;
 
-        let wide_tip: Vec<u16> = tooltip.encode_utf16().chain(std::iter::once(0)).collect();
-        let copy_len = wide_tip.len().min(nid.szTip.len() - 1);
+        let wide_tip: Vec<u16> = tooltip.encode_utf16().collect();
+        let max_chars = nid.szTip.len() - 1;
+        let copy_len = wide_tip.len().min(max_chars);
         nid.szTip[..copy_len].copy_from_slice(&wide_tip[..copy_len]);
+        nid.szTip[copy_len] = 0;
         nid
     }
 
-    /// Generates a pixel-exact, high-contrast, theme-adaptive HICON at `dim x dim`.
-    fn generate_icon(&self, date_info: &FullDateInfo, is_light_taskbar: bool, dim: i32) -> HICON {
+    fn generate_icon(
+        &self,
+        date_info: &FullDateInfo,
+        is_light_taskbar: bool,
+        high_contrast: bool,
+        dim: i32,
+    ) -> HICON {
         unsafe {
             let width = dim;
             let height = dim;
@@ -176,7 +264,6 @@ impl TrayIcon {
             let hdc_screen = GetDC(None);
             let hdc_mem = CreateCompatibleDC(hdc_screen);
 
-            // Top-down 32-bit BGRA DIBSection
             let bmi = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {
                     biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -203,7 +290,7 @@ impl TrayIcon {
 
             let j = &date_info.jalali;
             let is_holiday = is_official_holiday(j, &date_info.lunar);
-            let palette = tray_palette(is_holiday, is_light_taskbar);
+            let palette = tray_palette(is_holiday, is_light_taskbar, high_contrast);
 
             let full_rect = RECT {
                 left: 0,
@@ -212,7 +299,6 @@ impl TrayIcon {
                 bottom: height,
             };
 
-            // 1. Fill badge body
             let bg_brush = CreateSolidBrush(palette.body);
             FillRect(hdc_mem, &full_rect, bg_brush);
             let _ = DeleteObject(bg_brush);
@@ -227,7 +313,6 @@ impl TrayIcon {
             let day_fa = to_persian_digits(j.day.to_string());
             let month_fa = j.month_name();
 
-            // 2. Render style-specific header + typography
             let effective_style = match self.style {
                 TrayIconStyle::Auto if dim <= 18 => TrayRenderMode::DayBadge,
                 TrayIconStyle::Auto | TrayIconStyle::MonthDay => TrayRenderMode::MonthAndDay,
@@ -236,7 +321,6 @@ impl TrayIcon {
 
             match effective_style {
                 TrayRenderMode::DayBadge => {
-                    // Crisp top accent bar (3px at 16px) + huge bold day numeral filling body
                     let hdr_h = (height as f32 * 0.22).round().max(3.0) as i32;
                     let hdr_rect = RECT {
                         left: 0,
@@ -295,7 +379,6 @@ impl TrayIcon {
                     FillRect(hdc_mem, &hdr_rect, hb);
                     let _ = DeleteObject(hb);
 
-                    // Fit month text cleanly inside header width
                     let max_m_h = (hdr_h as f32 * 0.88).round().max(6.0) as i32;
                     let month_font = fit_font_to_width(
                         hdc_mem,
@@ -324,7 +407,6 @@ impl TrayIcon {
                     SelectObject(hdc_mem, old_f);
                     let _ = DeleteObject(month_font);
 
-                    // Bold day number below header
                     let day_font_h = ((height - hdr_h) as f32 * 0.90).round() as i32;
                     let font_day = CreateFontW(
                         -day_font_h,
@@ -403,14 +485,12 @@ impl TrayIcon {
                 }
             }
 
-            // 3. Subtle outline border so icon stands out on light/dark taskbars
             if let Some(border_color) = palette.border {
                 let border_brush = CreateSolidBrush(border_color);
                 FrameRect(hdc_mem, &full_rect, border_brush);
                 let _ = DeleteObject(border_brush);
             }
 
-            // 4. Flush GDI and fix up 32-bit ARGB alpha channel (GDI leaves alpha = 0x00)
             let _ = GdiFlush();
             if !bits.is_null() {
                 let pixels =
@@ -418,7 +498,6 @@ impl TrayIcon {
                 for px in pixels.iter_mut() {
                     *px |= 0xFF00_0000;
                 }
-                // Round the 4 outer corner pixels transparently
                 let w = width as usize;
                 let h = height as usize;
                 pixels[0] = 0;
@@ -427,10 +506,8 @@ impl TrayIcon {
                 pixels[h * w - 1] = 0;
             }
 
-            // 5. Genuine 1-bit monochrome AND mask (0 = opaque, 1 = transparent)
             let stride_bytes = (((width + 15) / 16) * 2) as usize;
             let mut mask_bits = vec![0u8; stride_bytes * height as usize];
-            // Mark the 4 corner pixels transparent in the 1-bit mask too
             let last_col = (width - 1) as usize;
             let set_mask_bit = |buf: &mut [u8], x: usize, y: usize| {
                 let byte_idx = y * stride_bytes + (x / 8);
@@ -450,7 +527,6 @@ impl TrayIcon {
                 Some(mask_bits.as_ptr() as *const std::ffi::c_void),
             );
 
-            // Detach bitmap from DC before CreateIconIndirect
             SelectObject(hdc_mem, old_mem_bmp);
             let _ = DeleteDC(hdc_mem);
             ReleaseDC(None, hdc_screen);
@@ -471,142 +547,210 @@ impl TrayIcon {
             hicon
         }
     }
+}
 
-    /// Formats tooltip text for tray icon hover.
-    fn format_tooltip(&self, d: &FullDateInfo) -> String {
-        let weekday_name = d.jalali.weekday().name_fa();
-        let events = get_events_for_date(&d.jalali, &d.lunar);
-        let event_summary = if let Some(e) = events.first() {
-            format!("\n{}", e.title)
-        } else {
-            String::new()
+fn rtl_line(s: &str) -> String {
+    format!("\u{202B}{s}\u{202C}")
+}
+
+/// Formats tooltip text for tray icon hover with RTL bidi markers and holiday priority.
+fn format_tooltip(d: &FullDateInfo) -> String {
+    let line1 = rtl_line(&format!(
+        "{} {}",
+        d.jalali.weekday().name_fa(),
+        d.jalali.format_long_fa()
+    ));
+    let line2 = rtl_line(&format!(
+        "{} / {}",
+        d.gregorian.format_long_fa(),
+        d.lunar.format_long_fa()
+    ));
+
+    let events = get_events_for_date(&d.jalali, &d.lunar);
+    if let Some(ev) = events.first() {
+        let line3 = rtl_line(&ev.title);
+        let full = format!("{line1}\n{line2}\n{line3}");
+        if full.encode_utf16().count() < 128 {
+            return full;
+        }
+    }
+    format!("{line1}\n{line2}")
+}
+
+/// Displays the right-click context menu WITHOUT holding any state borrow or lock.
+pub fn show_context_menu(
+    hwnd: HWND,
+    anchor: Option<POINT>,
+    style: TrayIconStyle,
+    theme_pref: ThemePreference,
+) -> u32 {
+    unsafe {
+        let hmenu = CreatePopupMenu().unwrap_or_default();
+        if hmenu.is_invalid() {
+            return 0;
+        }
+
+        let autostart = is_autostart_enabled();
+
+        let add_item = |menu: HMENU, id: u32, text: &str, checked: bool, is_default: bool| {
+            let wrapped = rtl_line(text);
+            let wide: Vec<u16> = wrapped.encode_utf16().chain(std::iter::once(0)).collect();
+            let mut state = if checked { MFS_CHECKED } else { MFS_UNCHECKED };
+            if is_default {
+                state |= MFS_DEFAULT;
+            }
+            let item = MENUITEMINFOW {
+                cbSize: std::mem::size_of::<MENUITEMINFOW>() as u32,
+                fMask: MIIM_ID | MIIM_STRING | MIIM_STATE,
+                wID: id,
+                dwTypeData: windows::core::PWSTR(wide.as_ptr() as *mut u16),
+                fState: state,
+                ..zeroed()
+            };
+            let _ = InsertMenuItemW(menu, u32::MAX, true, &item);
         };
 
-        format!(
-            "{} {}\n{} / {}{}",
-            weekday_name,
-            d.jalali.format_long_fa(),
-            d.gregorian.format_long(),
-            d.lunar.format_long_fa(),
-            event_summary
-        )
-    }
-
-    /// Displays the right-click context menu.
-    pub fn show_context_menu(&self) -> u32 {
-        unsafe {
-            let hmenu = CreatePopupMenu().unwrap_or_default();
-            if hmenu.is_invalid() {
-                return 0;
-            }
-
-            let autostart = is_autostart_enabled();
-
-            let add_item = |menu: HMENU, id: u32, text: &str, checked: bool, is_default: bool| {
-                let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
-                let mut state = if checked { MFS_CHECKED } else { MFS_UNCHECKED };
-                if is_default {
-                    state |= MFS_DEFAULT;
-                }
-                let item = MENUITEMINFOW {
-                    cbSize: std::mem::size_of::<MENUITEMINFOW>() as u32,
-                    fMask: MIIM_ID | MIIM_STRING | MIIM_STATE,
-                    wID: id,
-                    dwTypeData: windows::core::PWSTR(wide.as_ptr() as *mut u16),
-                    fState: state,
-                    ..zeroed()
-                };
-                let _ = InsertMenuItemW(menu, u32::MAX, true, &item);
+        let add_sep = |menu: HMENU| {
+            let item = MENUITEMINFOW {
+                cbSize: std::mem::size_of::<MENUITEMINFOW>() as u32,
+                fMask: MIIM_FTYPE,
+                fType: MFT_SEPARATOR,
+                ..zeroed()
             };
+            let _ = InsertMenuItemW(menu, u32::MAX, true, &item);
+        };
 
-            let add_sep = |menu: HMENU| {
-                let item = MENUITEMINFOW {
-                    cbSize: std::mem::size_of::<MENUITEMINFOW>() as u32,
-                    fMask: MIIM_FTYPE,
-                    fType: MFT_SEPARATOR,
-                    ..zeroed()
-                };
-                let _ = InsertMenuItemW(menu, u32::MAX, true, &item);
-            };
+        add_item(
+            hmenu,
+            IDM_SHOW_CALENDAR,
+            "نمایش تقویم (\u{202A}Show Calendar\u{202C})",
+            false,
+            true,
+        );
+        add_item(
+            hmenu,
+            IDM_TODAY,
+            "امروز (\u{202A}Today\u{202C})",
+            false,
+            false,
+        );
+        add_sep(hmenu);
 
-            add_item(hmenu, IDM_SHOW_CALENDAR, "نمایش تقویم (Show Calendar)", false, true);
-            add_item(hmenu, IDM_TODAY, "امروز (Today)", false, false);
-            add_sep(hmenu);
-
-            // Tray icon style submenu
-            let style_menu = CreatePopupMenu().unwrap_or_default();
-            if !style_menu.is_invalid() {
-                add_item(
-                    style_menu,
-                    IDM_STYLE_AUTO,
-                    "خودکار (پیشنهادی)",
-                    self.style == TrayIconStyle::Auto,
-                    false,
-                );
-                add_item(
-                    style_menu,
-                    IDM_STYLE_MONTH_DAY,
-                    "نام ماه و روز",
-                    self.style == TrayIconStyle::MonthDay,
-                    false,
-                );
-                add_item(
-                    style_menu,
-                    IDM_STYLE_NUMERIC,
-                    "عددی (۲۵/۵)",
-                    self.style == TrayIconStyle::Numeric,
-                    false,
-                );
-
-                let wide: Vec<u16> = "نمای آیکون (Tray Style)"
-                    .encode_utf16()
-                    .chain(std::iter::once(0))
-                    .collect();
-                let sub_item = MENUITEMINFOW {
-                    cbSize: std::mem::size_of::<MENUITEMINFOW>() as u32,
-                    fMask: MIIM_STRING | MIIM_SUBMENU,
-                    hSubMenu: style_menu,
-                    dwTypeData: windows::core::PWSTR(wide.as_ptr() as *mut u16),
-                    ..zeroed()
-                };
-                let _ = InsertMenuItemW(hmenu, u32::MAX, true, &sub_item);
-            }
-
+        let style_menu = CreatePopupMenu().unwrap_or_default();
+        if !style_menu.is_invalid() {
             add_item(
-                hmenu,
-                IDM_RELOAD_HOLIDAYS,
-                "بارگذاری مجدد تعطیلات (Reload Holidays)",
-                false,
+                style_menu,
+                IDM_STYLE_AUTO,
+                "خودکار (پیشنهادی)",
+                style == TrayIconStyle::Auto,
                 false,
             );
             add_item(
-                hmenu,
-                IDM_AUTOSTART,
-                "اجرا هنگام بالا آمدن ویندوز (Start with Windows)",
-                autostart,
+                style_menu,
+                IDM_STYLE_MONTH_DAY,
+                "نام ماه و روز",
+                style == TrayIconStyle::MonthDay,
                 false,
             );
-            add_sep(hmenu);
-            add_item(hmenu, IDM_ABOUT, "درباره (About)", false, false);
-            add_item(hmenu, IDM_EXIT, "خروج (Exit)", false, false);
-
-            let mut pt = POINT::default();
-            let _ = GetCursorPos(&mut pt);
-            let _ = SetForegroundWindow(self.hwnd);
-
-            let cmd = TrackPopupMenu(
-                hmenu,
-                TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN | TPM_LEFTALIGN,
-                pt.x,
-                pt.y,
-                0,
-                self.hwnd,
-                None,
+            add_item(
+                style_menu,
+                IDM_STYLE_NUMERIC,
+                "عددی (۲۵/۵)",
+                style == TrayIconStyle::Numeric,
+                false,
             );
 
-            let _ = DestroyMenu(hmenu);
-            cmd.0 as u32
+            let sub_title = rtl_line("نمای آیکون (\u{202A}Tray Style\u{202C})");
+            let wide: Vec<u16> = sub_title.encode_utf16().chain(std::iter::once(0)).collect();
+            let sub_item = MENUITEMINFOW {
+                cbSize: std::mem::size_of::<MENUITEMINFOW>() as u32,
+                fMask: MIIM_STRING | MIIM_SUBMENU,
+                hSubMenu: style_menu,
+                dwTypeData: windows::core::PWSTR(wide.as_ptr() as *mut u16),
+                ..zeroed()
+            };
+            let _ = InsertMenuItemW(hmenu, u32::MAX, true, &sub_item);
         }
+
+        let theme_menu = CreatePopupMenu().unwrap_or_default();
+        if !theme_menu.is_invalid() {
+            add_item(
+                theme_menu,
+                IDM_THEME_AUTO,
+                "خودکار (هماهنگ با ویندوز)",
+                theme_pref == ThemePreference::Auto,
+                false,
+            );
+            add_item(
+                theme_menu,
+                IDM_THEME_DARK,
+                "تیره (\u{202A}Dark\u{202C})",
+                theme_pref == ThemePreference::Dark,
+                false,
+            );
+            add_item(
+                theme_menu,
+                IDM_THEME_LIGHT,
+                "روشن (\u{202A}Light\u{202C})",
+                theme_pref == ThemePreference::Light,
+                false,
+            );
+
+            let sub_title = rtl_line("تم پنجره (\u{202A}Theme\u{202C})");
+            let wide: Vec<u16> = sub_title.encode_utf16().chain(std::iter::once(0)).collect();
+            let sub_item = MENUITEMINFOW {
+                cbSize: std::mem::size_of::<MENUITEMINFOW>() as u32,
+                fMask: MIIM_STRING | MIIM_SUBMENU,
+                hSubMenu: theme_menu,
+                dwTypeData: windows::core::PWSTR(wide.as_ptr() as *mut u16),
+                ..zeroed()
+            };
+            let _ = InsertMenuItemW(hmenu, u32::MAX, true, &sub_item);
+        }
+
+        add_item(
+            hmenu,
+            IDM_RELOAD_HOLIDAYS,
+            "بارگذاری مجدد تعطیلات و رویدادها",
+            false,
+            false,
+        );
+        add_item(
+            hmenu,
+            IDM_AUTOSTART,
+            "اجرا هنگام بالا آمدن ویندوز (\u{202A}Autostart\u{202C})",
+            autostart,
+            false,
+        );
+        add_sep(hmenu);
+        add_item(
+            hmenu,
+            IDM_ABOUT,
+            "درباره (\u{202A}About\u{202C})",
+            false,
+            false,
+        );
+        add_item(hmenu, IDM_EXIT, "خروج (\u{202A}Exit\u{202C})", false, false);
+
+        let pt = anchor.unwrap_or_else(|| {
+            let mut p = POINT::default();
+            let _ = GetCursorPos(&mut p);
+            p
+        });
+        let _ = SetForegroundWindow(hwnd);
+
+        let cmd = TrackPopupMenu(
+            hmenu,
+            TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN | TPM_LEFTALIGN,
+            pt.x,
+            pt.y,
+            0,
+            hwnd,
+            None,
+        );
+
+        let _ = DestroyMenu(hmenu);
+        cmd.0 as u32
     }
 }
 
@@ -625,7 +769,23 @@ struct TrayPalette {
     day_text: COLORREF,
 }
 
-fn tray_palette(is_holiday: bool, is_light_taskbar: bool) -> TrayPalette {
+fn tray_palette(is_holiday: bool, is_light_taskbar: bool, high_contrast: bool) -> TrayPalette {
+    if high_contrast {
+        unsafe {
+            let bg = COLORREF(GetSysColor(COLOR_WINDOW));
+            let fg = COLORREF(GetSysColor(COLOR_WINDOWTEXT));
+            let hl = COLORREF(GetSysColor(COLOR_HIGHLIGHT));
+            let hl_fg = COLORREF(GetSysColor(COLOR_HIGHLIGHTTEXT));
+            return TrayPalette {
+                header: hl,
+                body: bg,
+                border: Some(fg),
+                month_text: hl_fg,
+                day_text: fg,
+            };
+        }
+    }
+
     if is_holiday {
         if is_light_taskbar {
             TrayPalette {
@@ -646,27 +806,21 @@ fn tray_palette(is_holiday: bool, is_light_taskbar: bool) -> TrayPalette {
         }
     } else if is_light_taskbar {
         TrayPalette {
-            header: rgb(79, 70, 229), // Royal Indigo
+            header: rgb(79, 70, 229),
             body: rgb(255, 255, 255),
             border: Some(rgb(100, 116, 139)),
             month_text: rgb(255, 255, 255),
             day_text: rgb(15, 23, 42),
         }
     } else {
-        // Dark taskbar: crisp slate body with vivid indigo header & pure white numerals
         TrayPalette {
-            header: rgb(99, 102, 241), // Vivid Indigo
+            header: rgb(99, 102, 241),
             body: rgb(36, 40, 52),
             border: Some(rgb(100, 116, 139)),
             month_text: rgb(255, 255, 255),
             day_text: rgb(255, 255, 255),
         }
     }
-}
-
-fn current_tray_icon_dim() -> i32 {
-    let sm = unsafe { GetSystemMetrics(SM_CXSMICON) };
-    sm.clamp(16, 64)
 }
 
 unsafe fn fit_font_to_width(

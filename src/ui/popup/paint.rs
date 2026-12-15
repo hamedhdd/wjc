@@ -11,12 +11,14 @@ use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 
 use super::layout::PopupLayout;
 use super::state::{ButtonId, CalendarWindowState, ViewMode};
+use crate::calendar::jalali::Weekday;
 use crate::calendar::{
     get_events_for_date, is_official_holiday, to_persian_digits, LunarDate, JALALI_MONTH_NAMES,
 };
 use crate::ui::gdi::{
-    draw_chevron, draw_copy_icon, draw_moon_icon, draw_sun_icon, draw_text, draw_view_toggle_icon,
-    fill_rect, fill_round_rect, frame_rect, stroke_round_rect, OwnedBrush, OwnedPen, PopupFonts,
+    draw_chevron, draw_copy_icon, draw_moon_icon, draw_sun_icon, draw_text, draw_text_ltr,
+    draw_view_toggle_icon, fill_rect, fill_round_rect, frame_rect, measure_rtl_wrapped_height,
+    stroke_round_rect, OwnedBrush, OwnedPen, PopupFonts,
 };
 use crate::util::dpi::scale_for_dpi;
 
@@ -37,7 +39,6 @@ pub unsafe fn paint_calendar(hwnd: HWND, hdc: HDC, state: &mut CalendarWindowSta
 
     let layout = PopupLayout::compute(width, height, dpi, state.grid_rows());
 
-    // Double-buffer memory DC
     let hdc_mem = CreateCompatibleDC(hdc);
     let hbm_mem = CreateCompatibleBitmap(hdc, width, height);
     let old_bmp = SelectObject(hdc_mem, hbm_mem);
@@ -81,7 +82,6 @@ unsafe fn paint_header(
 
     fill_rect(hdc, &layout.header_rect, t.header_bg);
 
-    // Subtle hairline bottom divider
     let pen = OwnedPen::solid(1, t.border);
     let old_p = SelectObject(hdc, pen.0);
     let _ = MoveToEx(hdc, 1, layout.header_rect.bottom, None);
@@ -91,7 +91,11 @@ unsafe fn paint_header(
     let draw_chrome_btn = |rect: &RECT, id: ButtonId, highlight: bool| -> (COLORREF, COLORREF) {
         let hovered = state.hovered_button == Some(id);
         let bg = if highlight {
-            if hovered { t.primary_light } else { t.primary }
+            if hovered {
+                t.primary_light
+            } else {
+                t.primary
+            }
         } else if hovered {
             t.surface_hover
         } else {
@@ -109,7 +113,6 @@ unsafe fn paint_header(
         (bg, fg)
     };
 
-    // RTL Navigation arrows: right side = previous, left side = next
     let (_, fg) = draw_chrome_btn(&layout.prev_month, ButtonId::PrevMonth, false);
     draw_chevron(hdc, &layout.prev_month, dpi, false, false, fg);
 
@@ -122,7 +125,6 @@ unsafe fn paint_header(
     let (_, fg) = draw_chrome_btn(&layout.next_year, ButtonId::NextYear, false);
     draw_chevron(hdc, &layout.next_year, dpi, true, true, fg);
 
-    // Today button
     let (_, fg) = draw_chrome_btn(&layout.today, ButtonId::Today, true);
     let old_f = SelectObject(hdc, fonts.button.0);
     draw_text(
@@ -133,12 +135,10 @@ unsafe fn paint_header(
         DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP,
     );
 
-    // View toggle button (Calendar <-> Triple Date Info / Converter)
     let is_conv = state.view_mode == ViewMode::Converter;
     let (_, fg) = draw_chrome_btn(&layout.view_toggle, ButtonId::ViewToggle, is_conv);
     draw_view_toggle_icon(hdc, &layout.view_toggle, dpi, is_conv, fg);
 
-    // Theme toggle button (Vector Sun / Moon)
     let (bg, fg) = draw_chrome_btn(&layout.theme_toggle, ButtonId::ThemeToggle, false);
     if state.theme.is_dark {
         draw_sun_icon(hdc, &layout.theme_toggle, dpi, fg);
@@ -146,7 +146,6 @@ unsafe fn paint_header(
         draw_moon_icon(hdc, &layout.theme_toggle, dpi, fg, bg);
     }
 
-    // Center title (Month & Year)
     let month_name = if (1..=12).contains(&state.viewing_month) {
         JALALI_MONTH_NAMES[(state.viewing_month - 1) as usize]
     } else {
@@ -175,15 +174,27 @@ unsafe fn paint_weekdays(
     fonts: &PopupFonts,
 ) {
     let t = state.theme;
-    let weekdays = ["ش", "ی", "د", "س", "چ", "پ", "ج"];
+    const WEEKDAYS: [Weekday; 7] = [
+        Weekday::Shanbeh,
+        Weekday::Yekshanbeh,
+        Weekday::Doshanbeh,
+        Weekday::Seshanbeh,
+        Weekday::Chaharshanbeh,
+        Weekday::Panjshanbeh,
+        Weekday::Jomeh,
+    ];
     let old_f = SelectObject(hdc, fonts.weekday.0);
 
-    for (i, name) in weekdays.iter().enumerate() {
+    for (i, wd) in WEEKDAYS.iter().enumerate() {
         let r = layout.weekday_rect(i);
-        let color = if i == 6 { t.holiday_red } else { t.text_secondary };
+        let color = if wd.is_weekend() {
+            t.holiday_red
+        } else {
+            t.text_secondary
+        };
         draw_text(
             hdc,
-            name,
+            wd.short_name_fa(),
             &r,
             color,
             DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP,
@@ -221,12 +232,17 @@ unsafe fn paint_grid(
         fill_round_rect(hdc, &rect, cell_radius, bg, None);
 
         if cell.is_today && cell.is_current_month {
-            stroke_round_rect(hdc, &rect, cell_radius, scale_for_dpi(2, dpi).max(1), t.today_ring);
+            stroke_round_rect(
+                hdc,
+                &rect,
+                cell_radius,
+                scale_for_dpi(2, dpi).max(1),
+                t.today_ring,
+            );
         } else if is_selected {
             stroke_round_rect(hdc, &rect, cell_radius, 1, t.primary_light);
         }
 
-        // Main Jalali day numeral
         SelectObject(hdc, fonts.day.0);
         let text_color = if !cell.is_current_month {
             t.text_muted
@@ -256,7 +272,6 @@ unsafe fn paint_grid(
         if cell.is_current_month {
             SelectObject(hdc, fonts.day_sub.0);
 
-            // Gregorian day (top-left)
             let greg_str = cell.gregorian.day.to_string();
             let greg_rect = RECT {
                 left: rect.left + scale_for_dpi(4, dpi),
@@ -264,7 +279,7 @@ unsafe fn paint_grid(
                 right: rect.right,
                 bottom: rect.bottom,
             };
-            draw_text(
+            draw_text_ltr(
                 hdc,
                 &greg_str,
                 &greg_rect,
@@ -272,7 +287,6 @@ unsafe fn paint_grid(
                 DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOCLIP,
             );
 
-            // Lunar Hijri day (top-right)
             let lunar_str = to_persian_digits(cell.lunar.day.to_string());
             let lunar_rect = RECT {
                 left: rect.left,
@@ -288,7 +302,6 @@ unsafe fn paint_grid(
                 DT_RIGHT | DT_TOP | DT_SINGLELINE | DT_NOCLIP,
             );
 
-            // Holiday indicator: centered 4px circular pip
             if cell.is_holiday {
                 let dot_brush = OwnedBrush::solid(t.holiday_red);
                 let cx = (rect.left + rect.right) / 2;
@@ -330,20 +343,31 @@ unsafe fn paint_day_details(
     let is_friday = sel.weekday().is_weekend();
     let is_holiday = is_official_holiday(&sel, &l);
 
-    // Subtle copy button on the top-left of details card
+    // Copy button on top-left of details card
     let copy_hovered = state.hovered_button == Some(ButtonId::CopyDate);
-    let copy_bg = if copy_hovered { t.surface_hover } else { t.surface };
+    let copy_bg = if copy_hovered {
+        t.surface_hover
+    } else {
+        t.surface
+    };
     fill_round_rect(
         hdc,
         &layout.copy_btn,
         scale_for_dpi(4, dpi),
         copy_bg,
-        if copy_hovered { Some((1, t.border)) } else { None },
+        if copy_hovered {
+            Some((1, t.border))
+        } else {
+            None
+        },
     );
-    let copy_fg = if copy_hovered { t.text_primary } else { t.text_muted };
+    let copy_fg = if copy_hovered {
+        t.text_primary
+    } else {
+        t.text_muted
+    };
     draw_copy_icon(hdc, &layout.copy_btn, dpi, copy_fg);
 
-    // Show brief "کپی شد" badge next to copy button if recently copied
     let old_f = SelectObject(hdc, fonts.day_sub.0);
     if GetTickCount64() < state.copied_until_ms {
         let feedback_rect = RECT {
@@ -374,19 +398,23 @@ unsafe fn paint_day_details(
         hdc,
         &line1,
         &r1,
-        if is_holiday { t.holiday_red } else { t.primary_light },
+        if is_holiday {
+            t.holiday_red
+        } else {
+            t.primary_light
+        },
         DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP,
     );
     line_y += scale_for_dpi(26, dpi);
 
-    // Line 2: Gregorian + Hijri equivalents (with subtle "(تقریبی)" tag beyond official table)
+    // Line 2: Gregorian (Persianized fluent format) + Hijri equivalent
     SelectObject(hdc, fonts.detail_body.0);
     let lunar_text = if l.is_estimated() {
         format!("{} (تقریبی)", l.format_long_fa())
     } else {
         l.format_long_fa()
     };
-    let line2 = format!("میلادی: {}  |  قمری: {lunar_text}", g.format_long());
+    let line2 = format!("میلادی: {}  |  قمری: {lunar_text}", g.format_long_fa());
     let r2 = RECT {
         left: card.left + pad,
         top: line_y,
@@ -402,9 +430,10 @@ unsafe fn paint_day_details(
     );
     line_y += scale_for_dpi(24, dpi);
 
-    // Events & Holidays (word-wrapped cleanly, supports up to 3 lines)
+    // Events & Holidays: dynamically measured with DT_CALCRECT so wrapped titles never overlap
     SelectObject(hdc, fonts.detail_event.0);
     let remaining_bottom = card.bottom - scale_for_dpi(8, dpi);
+    let avail_width = (card.right - pad) - (card.left + pad);
 
     if events.is_empty() {
         let (msg, color) = if is_friday {
@@ -420,11 +449,8 @@ unsafe fn paint_day_details(
         };
         draw_text(hdc, msg, &ev_rect, color, DT_RIGHT | DT_TOP | DT_WORDBREAK);
     } else {
-        let line_step = scale_for_dpi(20, dpi);
-        for ev in events.iter().take(3) {
-            if line_y + scale_for_dpi(14, dpi) > remaining_bottom {
-                break;
-            }
+        let row_gap = scale_for_dpi(4, dpi);
+        for ev in &events {
             let prefix = if ev.is_holiday {
                 "تعطیل رسمی: "
             } else {
@@ -436,11 +462,15 @@ unsafe fn paint_day_details(
                 t.event_accent
             };
             let ev_str = format!("{prefix}{}", ev.title);
+            let measured_h = measure_rtl_wrapped_height(hdc, &ev_str, avail_width);
+            if line_y + measured_h > remaining_bottom {
+                break;
+            }
             let ev_rect = RECT {
                 left: card.left + pad,
                 top: line_y,
                 right: card.right - pad,
-                bottom: remaining_bottom,
+                bottom: line_y + measured_h,
             };
             draw_text(
                 hdc,
@@ -449,7 +479,7 @@ unsafe fn paint_day_details(
                 color,
                 DT_RIGHT | DT_TOP | DT_WORDBREAK,
             );
-            line_y += line_step;
+            line_y += measured_h + row_gap;
         }
     }
 
@@ -474,11 +504,55 @@ unsafe fn paint_converter_view(
         DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP,
     );
 
-    let rows = state.converter_rows();
+    // Interactive date input bar
     let radius = scale_for_dpi(6, dpi);
     let pad = scale_for_dpi(12, dpi);
+    let input_border = if state.converter_invalid {
+        t.holiday_red
+    } else if !state.converter_input.is_empty() {
+        t.primary_light
+    } else {
+        t.border
+    };
+    fill_round_rect(
+        hdc,
+        &layout.converter_input,
+        radius,
+        t.surface,
+        Some((1, input_border)),
+    );
 
     SelectObject(hdc, fonts.detail_body.0);
+    let input_inner = RECT {
+        left: layout.converter_input.left + pad,
+        top: layout.converter_input.top,
+        right: layout.converter_input.right - pad,
+        bottom: layout.converter_input.bottom,
+    };
+    if state.converter_input.is_empty() {
+        draw_text(
+            hdc,
+            "تایپ تاریخ: مثلاً ۱۴۰۵/۱۲/۲۹ یا \u{202A}2027-03-20\u{202C}",
+            &input_inner,
+            t.text_muted,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP,
+        );
+    } else {
+        let shown = to_persian_digits(&state.converter_input);
+        draw_text_ltr(
+            hdc,
+            &shown,
+            &input_inner,
+            if state.converter_invalid {
+                t.holiday_red
+            } else {
+                t.text_primary
+            },
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP,
+        );
+    }
+
+    let rows = state.converter_rows();
     for (i, ((label, _), rect)) in rows.iter().zip(layout.converter_rows.iter()).enumerate() {
         let hovered = state.hovered_converter_row == Some(i);
         let bg = if hovered { t.surface_hover } else { t.surface };
@@ -515,17 +589,16 @@ unsafe fn paint_converter_view(
         }
     }
 
-    // Footer hint
     let hint_rect = RECT {
         left: layout.pad,
-        top: layout.converter_rows[5].bottom + scale_for_dpi(12, dpi),
+        top: layout.converter_rows[5].bottom + scale_for_dpi(10, dpi),
         right: layout.width - layout.pad,
         bottom: layout.height - layout.pad,
     };
     let hint = if GetTickCount64() < state.copied_until_ms {
         "تاریخ در حافظه کپی شد"
     } else {
-        "برای کپی روی هر ردیف کلیک کنید یا Ctrl+C بزنید"
+        "برای کپی روی هر ردیف کلیک کنید یا \u{202A}Ctrl+C\u{202C} بزنید"
     };
     draw_text(
         hdc,

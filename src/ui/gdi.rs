@@ -1,4 +1,4 @@
-//! Lightweight RAII GDI helpers, cached font sets, and crisp vector icons.
+//! Lightweight RAII GDI helpers, cached font sets, RTL/LTR text drawing, and vector icons.
 
 use std::f32::consts::FRAC_1_SQRT_2;
 use windows::core::PCWSTR;
@@ -6,8 +6,9 @@ use windows::Win32::Foundation::{COLORREF, RECT};
 use windows::Win32::Graphics::Gdi::{
     CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, Ellipse, FillRect,
     FrameRect, GetStockObject, LineTo, MoveToEx, RoundRect, SelectObject, SetTextColor,
-    ANTIALIASED_QUALITY, DRAW_TEXT_FORMAT, FW_MEDIUM, FW_NORMAL, FW_SEMIBOLD, HBRUSH, HDC, HFONT,
-    HPEN, NULL_BRUSH, NULL_PEN, PS_SOLID,
+    ANTIALIASED_QUALITY, DRAW_TEXT_FORMAT, DT_CALCRECT, DT_RIGHT, DT_RTLREADING, DT_TOP,
+    DT_WORDBREAK, FW_MEDIUM, FW_NORMAL, FW_SEMIBOLD, HBRUSH, HDC, HFONT, HPEN, NULL_BRUSH,
+    NULL_PEN, PS_SOLID,
 };
 
 use crate::util::dpi::scale_for_dpi;
@@ -48,7 +49,7 @@ pub struct OwnedFont(pub HFONT);
 impl OwnedFont {
     pub unsafe fn create(height: i32, weight: i32, charset: u32, face: PCWSTR) -> Self {
         Self(CreateFontW(
-            -height, // negative height = exact character em-height
+            -height,
             0,
             0,
             0,
@@ -88,9 +89,6 @@ pub struct PopupFonts {
     pub detail_event: OwnedFont,
 }
 
-unsafe impl Send for PopupFonts {}
-unsafe impl Sync for PopupFonts {}
-
 impl PopupFonts {
     pub unsafe fn new(dpi: u32) -> Self {
         let face = windows::core::w!("Segoe UI");
@@ -101,7 +99,12 @@ impl PopupFonts {
             weekday: OwnedFont::create(scale_for_dpi(12, dpi), FW_SEMIBOLD.0 as i32, 178, face),
             day: OwnedFont::create(scale_for_dpi(15, dpi), FW_SEMIBOLD.0 as i32, 178, face),
             day_sub: OwnedFont::create(scale_for_dpi(9, dpi), FW_NORMAL.0 as i32, 178, face),
-            detail_title: OwnedFont::create(scale_for_dpi(14, dpi), FW_SEMIBOLD.0 as i32, 178, face),
+            detail_title: OwnedFont::create(
+                scale_for_dpi(14, dpi),
+                FW_SEMIBOLD.0 as i32,
+                178,
+                face,
+            ),
             detail_body: OwnedFont::create(scale_for_dpi(12, dpi), FW_NORMAL.0 as i32, 178, face),
             detail_event: OwnedFont::create(scale_for_dpi(12, dpi), FW_MEDIUM.0 as i32, 178, face),
         }
@@ -148,7 +151,23 @@ pub unsafe fn stroke_round_rect(hdc: HDC, rect: &RECT, radius: i32, width: i32, 
     SelectObject(hdc, old_p);
 }
 
+/// Draws Persian/RTL text (`DT_RTLREADING`) so trailing brackets `(ع)`, `(ص)`, `(ره)`
+/// and mixed digits render in proper right-to-left reading order.
 pub unsafe fn draw_text(
+    hdc: HDC,
+    text: &str,
+    rect: &RECT,
+    color: COLORREF,
+    format: DRAW_TEXT_FORMAT,
+) {
+    SetTextColor(hdc, color);
+    let mut wide: Vec<u16> = text.encode_utf16().collect();
+    let mut r = *rect;
+    DrawTextW(hdc, &mut wide, &mut r, format | DT_RTLREADING);
+}
+
+/// Draws pure LTR text (e.g. Gregorian numeric day) without RTL reordering.
+pub unsafe fn draw_text_ltr(
     hdc: HDC,
     text: &str,
     rect: &RECT,
@@ -161,8 +180,32 @@ pub unsafe fn draw_text(
     DrawTextW(hdc, &mut wide, &mut r, format);
 }
 
+/// Measures the exact wrapped pixel height of RTL text within `max_width`.
+pub unsafe fn measure_rtl_wrapped_height(hdc: HDC, text: &str, max_width: i32) -> i32 {
+    let mut wide: Vec<u16> = text.encode_utf16().collect();
+    let mut r = RECT {
+        left: 0,
+        top: 0,
+        right: max_width.max(1),
+        bottom: 0,
+    };
+    DrawTextW(
+        hdc,
+        &mut wide,
+        &mut r,
+        DT_RIGHT | DT_TOP | DT_WORDBREAK | DT_RTLREADING | DT_CALCRECT,
+    )
+}
+
 /// Crisp geometric chevron (`left = true` points left `<`, `false` points right `>`).
-pub unsafe fn draw_chevron(hdc: HDC, rect: &RECT, dpi: u32, left: bool, double: bool, color: COLORREF) {
+pub unsafe fn draw_chevron(
+    hdc: HDC,
+    rect: &RECT,
+    dpi: u32,
+    left: bool,
+    double: bool,
+    color: COLORREF,
+) {
     let stroke = scale_for_dpi(1, dpi).max(1);
     let pen = OwnedPen::solid(stroke, color);
     let old_p = SelectObject(hdc, pen.0);
@@ -272,7 +315,6 @@ pub unsafe fn draw_view_toggle_icon(
     let old_b = SelectObject(hdc, GetStockObject(NULL_BRUSH));
 
     if is_converter {
-        // Draw small 3x3 calendar grid icon to return to calendar view
         let s = scale_for_dpi(5, dpi);
         let box_r = RECT {
             left: cx - s,
@@ -285,17 +327,15 @@ pub unsafe fn draw_view_toggle_icon(
         let _ = MoveToEx(hdc, box_r.left + 1, bar_y, None);
         let _ = LineTo(hdc, box_r.right - 1, bar_y);
     } else {
-        // Draw clean two-way horizontal exchange arrows (convert / triple dates)
         let w = scale_for_dpi(5, dpi);
         let dy = scale_for_dpi(2, dpi);
         let tip = scale_for_dpi(2, dpi);
-        // Top arrow pointing right
         let _ = MoveToEx(hdc, cx - w, cy - dy, None);
         let _ = LineTo(hdc, cx + w, cy - dy);
         let _ = MoveToEx(hdc, cx + w - tip, cy - dy - tip, None);
         let _ = LineTo(hdc, cx + w, cy - dy);
         let _ = LineTo(hdc, cx + w - tip, cy - dy + tip);
-        // Bottom arrow pointing left
+
         let _ = MoveToEx(hdc, cx + w, cy + dy, None);
         let _ = LineTo(hdc, cx - w, cy + dy);
         let _ = MoveToEx(hdc, cx - w + tip, cy + dy - tip, None);
@@ -317,9 +357,15 @@ pub unsafe fn draw_copy_icon(hdc: HDC, rect: &RECT, dpi: u32, color: COLORREF) {
 
     let s = scale_for_dpi(4, dpi);
     let off = scale_for_dpi(2, dpi);
-    // Front square
-    let _ = RoundRect(hdc, cx - s, cy - s + off, cx + s - off + 1, cy + s + 1, 2, 2);
-    // Back L-outline
+    let _ = RoundRect(
+        hdc,
+        cx - s,
+        cy - s + off,
+        cx + s - off + 1,
+        cy + s + 1,
+        2,
+        2,
+    );
     let _ = MoveToEx(hdc, cx - s + off, cy - s + off, None);
     let _ = LineTo(hdc, cx - s + off, cy - s);
     let _ = LineTo(hdc, cx + s, cy - s);

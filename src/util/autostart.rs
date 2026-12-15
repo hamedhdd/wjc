@@ -79,7 +79,10 @@ pub fn set_autostart(enable: bool) -> bool {
                 return false;
             };
             let quoted_path = format!("\"{path_str}\"");
-            let wide: Vec<u16> = quoted_path.encode_utf16().chain(std::iter::once(0)).collect();
+            let wide: Vec<u16> = quoted_path
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
 
             RegSetValueExW(
                 hkey,

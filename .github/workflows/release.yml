@@ -1,0 +1,57 @@
+name: Build, Test & Release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  ci:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run unit tests
+        run: cargo test --locked
+
+      - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Package release archive and SHA-256
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target\release\wjc.exe dist\wjc.exe
+          Copy-Item data\hijri_months.txt dist\hijri_months.txt
+          Copy-Item LICENSE dist\LICENSE
+          Copy-Item README.md dist\README.md
+          $hash = (Get-FileHash dist\wjc.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  wjc.exe" | Out-File -Encoding ascii dist\wjc.exe.sha256
+          Compress-Archive -Path dist\* -DestinationPath wjc-windows-x64.zip -Force
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/wjc.exe
+            dist/wjc.exe.sha256
+            wjc-windows-x64.zip
+          generate_release_notes: true

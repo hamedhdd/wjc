@@ -94,7 +94,9 @@ fn write_dword(name: PCWSTR, val: u32) {
 }
 
 pub fn load_theme_preference() -> ThemePreference {
-    read_dword(VAL_THEME_MODE).map(ThemePreference::from_u32).unwrap_or(ThemePreference::Auto)
+    read_dword(VAL_THEME_MODE)
+        .map(ThemePreference::from_u32)
+        .unwrap_or(ThemePreference::Auto)
 }
 
 pub fn save_theme_preference(pref: ThemePreference) {
@@ -102,7 +104,9 @@ pub fn save_theme_preference(pref: ThemePreference) {
 }
 
 pub fn load_tray_style() -> TrayIconStyle {
-    read_dword(VAL_TRAY_STYLE).map(TrayIconStyle::from_u32).unwrap_or(TrayIconStyle::Auto)
+    read_dword(VAL_TRAY_STYLE)
+        .map(TrayIconStyle::from_u32)
+        .unwrap_or(TrayIconStyle::Auto)
 }
 
 pub fn save_tray_style(style: TrayIconStyle) {

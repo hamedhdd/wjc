@@ -4,25 +4,39 @@
 //! because `LunarDate` follows Iran's officially observed month starts (see
 //! `lunar.rs` and `data/hijri_months.txt`), no per-year holiday table is needed.
 
+use std::borrow::Cow;
+
 use super::jalali::JalaliDate;
 use super::lunar::LunarDate;
+use super::user_events::user_events_for_jalali;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CalendarEvent {
-    pub title: &'static str,
+    pub title: Cow<'static, str>,
     pub is_holiday: bool,
 }
 
 impl CalendarEvent {
     pub const fn holiday(title: &'static str) -> Self {
-        Self { title, is_holiday: true }
+        Self {
+            title: Cow::Borrowed(title),
+            is_holiday: true,
+        }
     }
     pub const fn event(title: &'static str) -> Self {
-        Self { title, is_holiday: false }
+        Self {
+            title: Cow::Borrowed(title),
+            is_holiday: false,
+        }
+    }
+    pub fn custom(title: String) -> Self {
+        Self {
+            title: Cow::Owned(title),
+            is_holiday: false,
+        }
     }
 }
 
-/// When a lunar observance falls within its Hijri month.
 #[derive(Clone, Copy)]
 enum LunarDay {
     Day(u32),
@@ -37,7 +51,11 @@ struct LunarRule {
 }
 
 const fn rule(month: u32, day: u32, event: CalendarEvent) -> LunarRule {
-    LunarRule { month, day: LunarDay::Day(day), event }
+    LunarRule {
+        month,
+        day: LunarDay::Day(day),
+        event,
+    }
 }
 
 const H: fn(&'static str) -> CalendarEvent = CalendarEvent::holiday;
@@ -49,7 +67,11 @@ fn lunar_rules() -> [LunarRule; 25] {
         rule(1, 10, H("عاشورای حسینی")),
         rule(2, 20, H("اربعین حسینی")),
         rule(2, 28, H("رحلت پیامبر اکرم (ص) و شهادت امام حسن مجتبی (ع)")),
-        LunarRule { month: 2, day: LunarDay::Last, event: H("شهادت حضرت امام رضا (ع)") },
+        LunarRule {
+            month: 2,
+            day: LunarDay::Last,
+            event: H("شهادت حضرت امام رضا (ع)"),
+        },
         rule(3, 8, H("شهادت امام حسن عسکری (ع)")),
         rule(3, 17, H("ولادت حضرت رسول اکرم (ص) و امام جعفر صادق (ع)")),
         rule(5, 5, E("ولادت حضرت زینب (س) و روز پرستار")),
@@ -92,8 +114,8 @@ fn solar_events(j: &JalaliDate, out: &mut Vec<CalendarEvent>) {
         (1, 2) | (1, 3) | (1, 4) => H("عید نوروز"),
         (1, 12) => H("روز جمهوری اسلامی ایران"),
         (1, 13) => H("روز طبیعت (سیزده‌بدر)"),
-        (1, 18) => E("روز بزرگداشت عطار نیشابوری"),
-        (1, 25) => E("روز بزرگداشت سعدی"),
+        (1, 25) => E("روز بزرگداشت عطار نیشابوری"),
+        (2, 1) => E("روز بزرگداشت سعدی"),
         (2, 10) => E("روز ملی خلیج فارس"),
         (2, 12) => E("روز معلم و بزرگداشت شهید مطهری"),
         (2, 25) => E("روز بزرگداشت فردوسی"),
@@ -120,11 +142,15 @@ fn solar_events(j: &JalaliDate, out: &mut Vec<CalendarEvent>) {
     out.push(ev);
 }
 
-/// All events and holidays for a day.
+/// All events and holidays for a day, sorted with official holidays first.
 pub fn get_events_for_date(j: &JalaliDate, l: &LunarDate) -> Vec<CalendarEvent> {
     let mut events = Vec::new();
     solar_events(j, &mut events);
     lunar_events(l, &mut events);
+    for title in user_events_for_jalali(j) {
+        events.push(CalendarEvent::custom(title));
+    }
+    events.sort_by_key(|e| !e.is_holiday);
     events
 }
 
@@ -143,34 +169,75 @@ mod tests {
     }
 
     fn has(y: i32, m: u32, d: u32, needle: &str) -> bool {
-        events(y, m, d).iter().any(|e| e.is_holiday && e.title.contains(needle))
+        events(y, m, d)
+            .iter()
+            .any(|e| e.is_holiday && e.title.contains(needle))
     }
 
     /// (jalali date, part of the holiday title) from Iran's official calendars.
     const OFFICIAL: &[(i32, u32, u32, &str)] = &[
         // 1403
-        (1403, 1, 22, "فطر"), (1403, 2, 15, "صادق"), (1403, 3, 28, "قربان"), (1403, 4, 5, "غدیر"),
-        (1403, 4, 25, "تاسوعا"), (1403, 4, 26, "عاشورا"), (1403, 6, 4, "اربعین"),
-        (1403, 6, 12, "رحلت پیامبر"), (1403, 6, 14, "امام رضا"), (1403, 6, 22, "عسکری"),
-        (1403, 6, 31, "ولادت حضرت رسول"), (1403, 9, 15, "فاطمه"), (1403, 10, 25, "امام علی"),
-        (1403, 11, 9, "مبعث"), (1403, 11, 26, "قائم"),
+        (1403, 1, 22, "فطر"),
+        (1403, 2, 15, "صادق"),
+        (1403, 3, 28, "قربان"),
+        (1403, 4, 5, "غدیر"),
+        (1403, 4, 25, "تاسوعا"),
+        (1403, 4, 26, "عاشورا"),
+        (1403, 6, 4, "اربعین"),
+        (1403, 6, 12, "رحلت پیامبر"),
+        (1403, 6, 14, "امام رضا"),
+        (1403, 6, 22, "عسکری"),
+        (1403, 6, 31, "ولادت حضرت رسول"),
+        (1403, 9, 15, "فاطمه"),
+        (1403, 10, 25, "امام علی"),
+        (1403, 11, 9, "مبعث"),
+        (1403, 11, 26, "قائم"),
         // 1404
-        (1404, 1, 11, "فطر"), (1404, 2, 4, "صادق"), (1404, 3, 16, "قربان"), (1404, 3, 24, "غدیر"),
-        (1404, 4, 14, "تاسوعا"), (1404, 4, 15, "عاشورا"), (1404, 5, 23, "اربعین"),
-        (1404, 5, 31, "رحلت پیامبر"), (1404, 6, 2, "امام رضا"), (1404, 6, 10, "عسکری"),
-        (1404, 6, 19, "ولادت حضرت رسول"), (1404, 9, 3, "فاطمه"), (1404, 10, 13, "امام علی"),
-        (1404, 10, 27, "مبعث"), (1404, 11, 15, "قائم"), (1404, 12, 20, "شهادت حضرت علی"),
+        (1404, 1, 11, "فطر"),
+        (1404, 2, 4, "صادق"),
+        (1404, 3, 16, "قربان"),
+        (1404, 3, 24, "غدیر"),
+        (1404, 4, 14, "تاسوعا"),
+        (1404, 4, 15, "عاشورا"),
+        (1404, 5, 23, "اربعین"),
+        (1404, 5, 31, "رحلت پیامبر"),
+        (1404, 6, 2, "امام رضا"),
+        (1404, 6, 10, "عسکری"),
+        (1404, 6, 19, "ولادت حضرت رسول"),
+        (1404, 9, 3, "فاطمه"),
+        (1404, 10, 13, "امام علی"),
+        (1404, 10, 27, "مبعث"),
+        (1404, 11, 15, "قائم"),
+        (1404, 12, 20, "شهادت حضرت علی"),
         // 1405
-        (1405, 1, 1, "فطر"), (1405, 1, 25, "صادق"), (1405, 3, 6, "قربان"), (1405, 3, 14, "غدیر"),
-        (1405, 4, 4, "تاسوعا"), (1405, 4, 5, "عاشورا"), (1405, 5, 13, "اربعین"),
-        (1405, 5, 21, "رحلت پیامبر"), (1405, 5, 22, "امام رضا"), (1405, 5, 30, "عسکری"),
-        (1405, 6, 8, "ولادت حضرت رسول"), (1405, 8, 22, "فاطمه"), (1405, 10, 2, "امام علی"),
-        (1405, 10, 16, "مبعث"), (1405, 11, 4, "قائم"), (1405, 12, 9, "شهادت حضرت علی"),
-        (1405, 12, 19, "فطر"), (1405, 12, 20, "فطر"),
+        (1405, 1, 1, "فطر"),
+        (1405, 1, 25, "صادق"),
+        (1405, 3, 6, "قربان"),
+        (1405, 3, 14, "غدیر"),
+        (1405, 4, 4, "تاسوعا"),
+        (1405, 4, 5, "عاشورا"),
+        (1405, 5, 13, "اربعین"),
+        (1405, 5, 21, "رحلت پیامبر"),
+        (1405, 5, 22, "امام رضا"),
+        (1405, 5, 30, "عسکری"),
+        (1405, 6, 8, "ولادت حضرت رسول"),
+        (1405, 8, 22, "فاطمه"),
+        (1405, 10, 2, "امام علی"),
+        (1405, 10, 16, "مبعث"),
+        (1405, 11, 4, "قائم"),
+        (1405, 12, 9, "شهادت حضرت علی"),
+        (1405, 12, 19, "فطر"),
+        (1405, 12, 20, "فطر"),
         // 1406
-        (1406, 1, 14, "صادق"), (1406, 2, 27, "قربان"), (1406, 3, 4, "غدیر"),
-        (1406, 3, 24, "تاسوعا"), (1406, 3, 25, "عاشورا"), (1406, 5, 3, "اربعین"),
-        (1406, 8, 11, "فاطمه"), (1406, 11, 28, "شهادت حضرت علی"), (1406, 12, 8, "فطر"),
+        (1406, 1, 14, "صادق"),
+        (1406, 2, 27, "قربان"),
+        (1406, 3, 4, "غدیر"),
+        (1406, 3, 24, "تاسوعا"),
+        (1406, 3, 25, "عاشورا"),
+        (1406, 5, 3, "اربعین"),
+        (1406, 8, 11, "فاطمه"),
+        (1406, 11, 28, "شهادت حضرت علی"),
+        (1406, 12, 8, "فطر"),
         (1406, 12, 9, "فطر"),
     ];
 
@@ -185,13 +252,12 @@ mod tests {
 
     #[test]
     fn no_neighbouring_duplicates() {
-        // The day before and after each official lunar holiday must not carry it too.
-        // Eid al-Fitr is a two-day holiday, so its neighbour legitimately mentions it.
         for &(y, m, d, t) in OFFICIAL.iter().filter(|o| o.3 != "فطر") {
             let j = JalaliDate::new(y, m, d);
             for delta in [-1i64, 1] {
                 let g = j.to_gregorian();
-                let jdn = super::super::hijri_table::gregorian_to_jdn(g.year, g.month, g.day) + delta;
+                let jdn =
+                    super::super::hijri_table::gregorian_to_jdn(g.year, g.month, g.day) + delta;
                 let l = super::super::lunar::with_iran_hijri(|cal| cal.date_of_jdn(jdn));
                 let mut evs = Vec::new();
                 lunar_events(&l, &mut evs);
@@ -211,10 +277,34 @@ mod tests {
     }
 
     #[test]
-    fn solar_fixed_holidays() {
-        for (m, d) in [(1, 1), (1, 4), (1, 12), (1, 13), (3, 14), (3, 15), (11, 22), (12, 29)] {
+    fn solar_holidays_and_observances() {
+        for (m, d) in [
+            (1, 1),
+            (1, 4),
+            (1, 12),
+            (1, 13),
+            (3, 14),
+            (3, 15),
+            (11, 22),
+            (12, 29),
+        ] {
             let j = JalaliDate::new(1405, m, d);
-            assert!(is_official_holiday(&j, &LunarDate::from_gregorian(j.to_gregorian())));
+            assert!(is_official_holiday(
+                &j,
+                &LunarDate::from_gregorian(j.to_gregorian())
+            ));
         }
+        assert!(events(1405, 1, 25).iter().any(|e| e.title.contains("عطار")));
+        assert!(events(1405, 2, 1).iter().any(|e| e.title.contains("سعدی")));
+    }
+
+    #[test]
+    fn holidays_sort_before_non_holidays() {
+        // 1405/03/14 is both Imam Khomeini (solar holiday) and Eid Ghadir (lunar holiday);
+        // 1405/01/25 has Attar (non-holiday) AND Imam Sadiq (lunar holiday) -> holiday must sort first!
+        let evs = events(1405, 1, 25);
+        assert!(evs.len() >= 2);
+        assert!(evs[0].is_holiday);
+        assert!(!evs.last().unwrap().is_holiday);
     }
 }

@@ -32,6 +32,7 @@ pub struct PopupLayout {
     pub details_card: RECT,
     pub copy_btn: RECT,
     pub converter_title: RECT,
+    pub converter_input: RECT,
     pub converter_rows: [RECT; 6],
 }
 
@@ -120,18 +121,24 @@ impl PopupLayout {
             bottom: details_card.top + s(10) + copy_s,
         };
 
-        let conv_top = header_h + s(16);
+        let conv_top = header_h + s(14);
         let converter_title = RECT {
             left: pad,
             top: conv_top,
             right: width - pad,
-            bottom: conv_top + s(28),
+            bottom: conv_top + s(26),
+        };
+        let converter_input = RECT {
+            left: pad,
+            top: converter_title.bottom + s(8),
+            right: width - pad,
+            bottom: converter_title.bottom + s(8) + s(34),
         };
 
-        let row_card_h = s(40);
+        let row_card_h = s(38);
         let row_gap = s(8);
         let mut converter_rows = [RECT::default(); 6];
-        let mut cy = converter_title.bottom + s(12);
+        let mut cy = converter_input.bottom + s(10);
         for slot in &mut converter_rows {
             *slot = RECT {
                 left: pad,
@@ -169,6 +176,7 @@ impl PopupLayout {
             details_card,
             copy_btn,
             converter_title,
+            converter_input,
             converter_rows,
         }
     }
@@ -177,7 +185,6 @@ impl PopupLayout {
         let col = idx % 7;
         let row = idx / 7;
         let inset = scale_for_dpi(2, dpi);
-        // Center the 7*col_w grid symmetrically within (width - 2*pad)
         let grid_w = self.col_w * 7;
         let right_edge = (self.width + grid_w) / 2;
         let x = right_edge - ((col + 1) as i32 * self.col_w);
@@ -223,7 +230,13 @@ impl PopupLayout {
         None
     }
 
-    pub fn hit_test_grid(&self, x: i32, y: i32, mode: ViewMode, cell_count: usize) -> Option<usize> {
+    pub fn hit_test_grid(
+        &self,
+        x: i32,
+        y: i32,
+        mode: ViewMode,
+        cell_count: usize,
+    ) -> Option<usize> {
         if mode != ViewMode::Calendar {
             return None;
         }
@@ -247,12 +260,37 @@ impl PopupLayout {
         if mode != ViewMode::Converter {
             return None;
         }
-        self.converter_rows
-            .iter()
-            .position(|r| pt_in_rect(x, y, r))
+        self.converter_rows.iter().position(|r| pt_in_rect(x, y, r))
     }
 }
 
 pub fn pt_in_rect(x: i32, y: i32, r: &RECT) -> bool {
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clicking_center_of_every_cell_hits_that_cell() {
+        for dpi in [96u32, 120, 144, 192] {
+            let w = scale_for_dpi(BASE_WIDTH, dpi);
+            let h = scale_for_dpi(BASE_HEIGHT, dpi);
+            for rows in [5usize, 6] {
+                let layout = PopupLayout::compute(w, h, dpi, rows);
+                let cell_count = rows * 7;
+                for idx in 0..cell_count {
+                    let r = layout.cell_rect(idx, dpi);
+                    let cx = (r.left + r.right) / 2;
+                    let cy = (r.top + r.bottom) / 2;
+                    assert_eq!(
+                        layout.hit_test_grid(cx, cy, ViewMode::Calendar, cell_count),
+                        Some(idx),
+                        "dpi={dpi}, rows={rows}, idx={idx}"
+                    );
+                }
+            }
+        }
+    }
 }

@@ -1,8 +1,13 @@
 fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default() == "windows" {
-        let mut res = winres::WindowsResource::new();
+        println!("cargo:rerun-if-changed=app.ico");
+        println!("cargo:rerun-if-changed=app.manifest");
+        println!("cargo:rerun-if-changed=data/hijri_months.txt");
+
+        let mut res = winresource::WindowsResource::new();
         res.set_icon("app.ico");
         res.set_manifest_file("app.manifest");
-        let _ = res.compile();
+        res.compile()
+            .expect("failed to compile Windows resources (rc.exe / manifest / icon)");
     }
 }

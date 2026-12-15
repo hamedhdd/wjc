@@ -71,13 +71,33 @@ pub const JALALI_MONTH_NAMES: [&str; 12] = [
 ];
 
 pub const GREGORIAN_MONTH_NAMES: [&str; 12] = [
-    "January", "February", "March", "April", "May", "June",
-    "July", "August", "September", "October", "November", "December",
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
 ];
 
 pub const GREGORIAN_MONTH_NAMES_FA: [&str; 12] = [
-    "ژانویه", "فوریه", "مارس", "آوریل", "مه", "ژوئن",
-    "ژوئیه", "اوت", "سپتامبر", "اکتبر", "نوامبر", "دسامبر",
+    "ژانویه",
+    "فوریه",
+    "مارس",
+    "آوریل",
+    "مه",
+    "ژوئن",
+    "ژوئیه",
+    "اوت",
+    "سپتامبر",
+    "اکتبر",
+    "نوامبر",
+    "دسامبر",
 ];
 
 /// Converts English digits to Persian digits (e.g., "25/5" -> "۲۵/۵")
@@ -132,7 +152,11 @@ impl JalaliDate {
 
     /// Total days in the given Jalali year (365 or 366).
     pub fn days_in_year(year: i32) -> u32 {
-        if Self::is_leap_year(year) { 366 } else { 365 }
+        if Self::is_leap_year(year) {
+            366
+        } else {
+            365
+        }
     }
 
     /// 1-based ordinal day within the Jalali year (1..=365 or 366).
@@ -155,7 +179,11 @@ impl JalaliDate {
         } else if (7..=11).contains(&month) {
             30
         } else if month == 12 {
-            if Self::is_leap_year(year) { 30 } else { 29 }
+            if Self::is_leap_year(year) {
+                30
+            } else {
+                29
+            }
         } else {
             0
         }
@@ -440,9 +468,18 @@ mod tests {
 
     #[test]
     fn test_nowruz_and_leap_years() {
-        assert_eq!(JalaliDate::from_gregorian(GregorianDate::new(2024, 3, 20)), JalaliDate::new(1403, 1, 1));
-        assert_eq!(JalaliDate::from_gregorian(GregorianDate::new(2025, 3, 20)), JalaliDate::new(1403, 12, 30));
-        assert_eq!(JalaliDate::from_gregorian(GregorianDate::new(2025, 3, 21)), JalaliDate::new(1404, 1, 1));
+        assert_eq!(
+            JalaliDate::from_gregorian(GregorianDate::new(2024, 3, 20)),
+            JalaliDate::new(1403, 1, 1)
+        );
+        assert_eq!(
+            JalaliDate::from_gregorian(GregorianDate::new(2025, 3, 20)),
+            JalaliDate::new(1403, 12, 30)
+        );
+        assert_eq!(
+            JalaliDate::from_gregorian(GregorianDate::new(2025, 3, 21)),
+            JalaliDate::new(1404, 1, 1)
+        );
 
         // Known Iranian leap & non-leap years plus break boundaries
         assert!(JalaliDate::is_leap_year(1399));
@@ -451,9 +488,15 @@ mod tests {
         assert!(!JalaliDate::is_leap_year(1405));
         assert!(JalaliDate::is_leap_year(1408));
         // Consistency check: is_leap_year(y) == (jdn(y+1,1,1) - jdn(y,1,1) == 366)
-        for y in [1209, 1210, 1211, 1399, 1403, 1404, 1408, 1634, 1635, 1636, 2092, 2093, 2094] {
+        for y in [
+            1209, 1210, 1211, 1399, 1403, 1404, 1408, 1634, 1635, 1636, 2092, 2093, 2094,
+        ] {
             let len = jalali_to_jdn(y + 1, 1, 1) - jalali_to_jdn(y, 1, 1);
-            assert_eq!(JalaliDate::is_leap_year(y), len == 366, "mismatch on year {y} (len={len})");
+            assert_eq!(
+                JalaliDate::is_leap_year(y),
+                len == 366,
+                "mismatch on year {y} (len={len})"
+            );
         }
     }
 
@@ -463,6 +506,29 @@ mod tests {
         assert_eq!(last_1403.day_of_year(), 366);
         assert_eq!(last_1403.add_days(1), JalaliDate::new(1404, 1, 1));
         assert_eq!(JalaliDate::new(1404, 1, 1).add_days(-1), last_1403);
+    }
+
+    #[test]
+    fn day_by_day_round_trip_1300_to_1500() {
+        let start_jdn = jalali_to_jdn(1300, 1, 1);
+        let end_jdn = jalali_to_jdn(1501, 1, 1);
+        let mut expected = JalaliDate::new(1300, 1, 1);
+        for jdn in start_jdn..end_jdn {
+            let (y, m, d) = jdn_to_jalali(jdn);
+            let j = JalaliDate::new(y, m as u32, d as u32);
+            assert_eq!(j, expected, "mismatch at jdn {jdn}");
+            assert_eq!(jalali_to_jdn(y, m, d), jdn);
+            let g = j.to_gregorian();
+            assert_eq!(JalaliDate::from_gregorian(g), j);
+            expected = if expected.day < expected.days_in_month() {
+                JalaliDate::new(expected.year, expected.month, expected.day + 1)
+            } else if expected.month < 12 {
+                JalaliDate::new(expected.year, expected.month + 1, 1)
+            } else {
+                JalaliDate::new(expected.year + 1, 1, 1)
+            };
+        }
+        assert_eq!(expected, JalaliDate::new(1501, 1, 1));
     }
 
     #[test]
